@@ -1,0 +1,16 @@
+master(rover)
+-------------
+
+OK
++NAME:CHECK
+OK
++UART:115200,0,0
+OK
++ROLE:1
+OK
++CMOD:0
+OK
++BIND:23:7:34cf11
+OK
+
+

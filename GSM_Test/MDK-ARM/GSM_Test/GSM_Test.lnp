@@ -1,0 +1,25 @@
+--cpu Cortex-M3
+"gsm_test\startup_stm32f103xb.o"
+"gsm_test\main.o"
+"gsm_test\stm32f1xx_it.o"
+"gsm_test\stm32f1xx_hal_msp.o"
+"gsm_test\stm32f1xx_hal_gpio_ex.o"
+"gsm_test\stm32f1xx_hal_spi.o"
+"gsm_test\stm32f1xx_hal.o"
+"gsm_test\stm32f1xx_hal_rcc.o"
+"gsm_test\stm32f1xx_hal_rcc_ex.o"
+"gsm_test\stm32f1xx_hal_gpio.o"
+"gsm_test\stm32f1xx_hal_dma.o"
+"gsm_test\stm32f1xx_hal_cortex.o"
+"gsm_test\stm32f1xx_hal_pwr.o"
+"gsm_test\stm32f1xx_hal_flash.o"
+"gsm_test\stm32f1xx_hal_flash_ex.o"
+"gsm_test\stm32f1xx_hal_exti.o"
+"gsm_test\stm32f1xx_hal_tim.o"
+"gsm_test\stm32f1xx_hal_tim_ex.o"
+"gsm_test\stm32f1xx_hal_uart.o"
+"gsm_test\system_stm32f1xx.o"
+--strict --scatter "GSM_Test\GSM_Test.sct"
+--summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
+--info sizes --info totals --info unused --info veneers
+--list "GSM_Test.map" -o GSM_Test\GSM_Test.axf

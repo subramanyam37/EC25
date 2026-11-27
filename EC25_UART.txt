@@ -1,0 +1,762 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.c
+  * @brief          : STM32F446 + Quectel EC25-E UART AT-command bring-up test
+  ******************************************************************************
+  * Purpose:
+  *   1. Power the EC25-E from the board's VBAT_3.8V regulator.
+  *   2. Operate the modem using the board's PC0..PC5 control signals.
+  *   3. Communicate with the EC25 main UART through STM32 UART4.
+  *   4. Receive UART data continuously using 1-byte interrupt reception and
+  *      a software ring buffer.
+  *   5. Run basic AT tests and expose results in the Keil Watch window.
+  *
+  * This is an ISOLATED EC25 TEST application. CAN, I2C, SPI, SD, EEPROM,
+  * UART5 and IWDG are deliberately not initialized in this stage.
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+
+#include "main.h"
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+/* Private variables ---------------------------------------------------------*/
+/*
+ * Peripheral handles retained for compatibility with other source files
+ * already included in the user's Keil project.
+ *
+ * This EC25 AT test initializes and uses ONLY huart4 and GPIO. The other
+ * handles below are defined because the existing stm32f4xx_it.c and EEPROM
+ * object files reference them at link time. Defining a handle does not
+ * initialize or start that peripheral.
+ */
+CAN_HandleTypeDef hcan1;
+CAN_HandleTypeDef hcan2;
+I2C_HandleTypeDef hi2c1;
+IWDG_HandleTypeDef hiwdg;
+SPI_HandleTypeDef hspi1;
+DMA_HandleTypeDef hdma_spi1_rx;
+DMA_HandleTypeDef hdma_spi1_tx;
+DMA_HandleTypeDef hdma_uart4_rx;
+DMA_HandleTypeDef hdma_uart4_tx;
+DMA_HandleTypeDef hdma_uart5_tx;
+UART_HandleTypeDef huart4;
+UART_HandleTypeDef huart5;
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_UART4_Init(void);
+void Error_Handler(void);
+
+/* EC25 functions -------------------------------------------------------------*/
+static void EC25_StartUartReceiver(void);
+static void EC25_ServiceUartReceiver(void);
+static void EC25_ServiceIdleRx(void);
+static void EC25_PowerOn(void);
+static void EC25_RunATTestSequence(void);
+static uint8_t EC25_SendCommand(const char *command, uint32_t timeout_ms);
+static uint8_t EC25_PopRxByte(uint8_t *value);
+static void EC25_ClearRxRing(void);
+static void EC25_CopyLastResponse(char *destination, uint16_t destination_size);
+static uint8_t EC25_ResponseIsOK(void);
+static uint8_t EC25_ResponseIsError(void);
+static void EC25_RunOneTest(const char *command,
+                            uint32_t timeout_ms,
+                            volatile uint8_t *result,
+                            char *response_copy,
+                            uint16_t response_copy_size);
+
+/* Configuration -------------------------------------------------------------*/
+#define EC25_UART_BAUDRATE              115200U
+#define EC25_UART_TX_TIMEOUT_MS         1000U
+#define EC25_AT_DEFAULT_TIMEOUT_MS      2000U
+#define EC25_AT_LONG_TIMEOUT_MS         3000U
+
+/* Ring size must be a power of two. One slot is reserved to distinguish full
+   from empty, so usable capacity is EC25_RX_RING_SIZE - 1 bytes. */
+#define EC25_RX_RING_SIZE               512U
+#define EC25_RX_RING_MASK               (EC25_RX_RING_SIZE - 1U)
+
+/* The following polarities follow the transistor circuits in your schematic:
+   PC1 LOW: Q2 is OFF and U13 regulator EN is pulled HIGH -> VBAT_3.8V enabled.
+   PC0 HIGH: Q1 is ON and pulls EC25 PWRKEY low.
+   PC3 HIGH: Q6 is ON and pulls EC25 RESET_N low.
+   PC2 HIGH: enables USB VBUS path; not needed for UART AT testing.
+   PC5 HIGH: Q7 pulls W_DISABLE# low; keep LOW to avoid disabling RF.
+*/
+#define EC25_PWRKEY_MCU_PORT            GPIOC
+#define EC25_PWRKEY_MCU_PIN             GPIO_PIN_0
+#define EC25_VBAT_EN_MCU_PORT           GPIOC
+#define EC25_VBAT_EN_MCU_PIN            GPIO_PIN_1
+#define EC25_VBUS_CTRL_MCU_PORT         GPIOC
+#define EC25_VBUS_CTRL_MCU_PIN          GPIO_PIN_2
+#define EC25_RESET_MCU_PORT             GPIOC
+#define EC25_RESET_MCU_PIN              GPIO_PIN_3
+#define EC25_WAKEUP_MCU_PORT            GPIOC
+#define EC25_WAKEUP_MCU_PIN             GPIO_PIN_4
+#define EC25_W_DISABLE_MCU_PORT         GPIOC
+#define EC25_W_DISABLE_MCU_PIN          GPIO_PIN_5
+#define EC25_USER_LED_PORT              GPIOC
+#define EC25_USER_LED_PIN               GPIO_PIN_8
+
+#define EC25_VBAT_STABILIZE_MS           3000U
+#define EC25_PWRKEY_LOW_TIME_MS          800U
+/* Quectel's power-up timing shows the main UART becomes active at >=12 s.
+   Use 15 s margin before sending the first AT command. */
+#define EC25_UART_STARTUP_WAIT_MS        15000U
+#define EC25_INTER_COMMAND_DELAY_MS     250U
+
+/* EC25 command result codes */
+#define EC25_CMD_NOT_RUN                0U
+#define EC25_CMD_OK                     1U
+#define EC25_CMD_MODEM_ERROR            2U
+#define EC25_CMD_TIMEOUT                3U
+#define EC25_CMD_TX_ERROR               4U
+
+/* Public diagnostics: add these variables to Keil Watch. */
+volatile uint8_t ec25_power_on_complete = 0U;
+volatile uint8_t ec25_power_stage = 0U; /* 1=controls safe, 2=VBAT enabled, 3=VBAT stable, 4=PWRKEY asserted, 5=PWRKEY released, 6=boot wait complete */
+volatile uint32_t ec25_reset_cause_flags = 0U; /* Snapshot of RCC->CSR captured at main() entry */
+volatile uint8_t ec25_uart_rx_active = 0U;
+volatile uint8_t ec25_uart_rx_restart_pending = 0U;
+volatile uint32_t ec25_uart_rx_byte_count = 0U;
+volatile uint32_t ec25_uart_rx_overflow_count = 0U;
+volatile uint32_t ec25_uart_error_count = 0U;
+volatile uint32_t ec25_uart_last_error_code = 0U;
+volatile uint32_t ec25_uart_rx_rearm_error_count = 0U;
+
+volatile uint8_t ec25_test_stage = 0U;
+volatile uint8_t ec25_test_complete = 0U;
+volatile uint8_t ec25_at_link_ready = 0U;
+volatile uint8_t ec25_all_basic_tests_passed = 0U;
+volatile uint8_t ec25_run_test_request = 0U; /* Set to 1 in Watch to rerun tests. */
+
+volatile uint8_t ec25_at_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_ate0_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_ati_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_cgmr_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_ipr_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_cmee_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_csq_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_cpin_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_last_command_result = EC25_CMD_NOT_RUN;
+volatile uint32_t ec25_command_count = 0U;
+volatile uint32_t ec25_command_pass_count = 0U;
+volatile uint32_t ec25_command_fail_count = 0U;
+
+char ec25_last_command[40];
+char ec25_last_response[512];
+char ec25_ati_response[160];
+char ec25_cgmr_response[160];
+char ec25_ipr_response[96];
+char ec25_csq_response[96];
+char ec25_cpin_response[128];
+char ec25_unsolicited_rx_buffer[256];
+volatile uint16_t ec25_unsolicited_rx_length = 0U;
+volatile uint32_t ec25_unsolicited_rx_overflow_count = 0U;
+
+/* UART interrupt reception storage. */
+static uint8_t ec25_rx_byte;
+static uint8_t ec25_rx_ring[EC25_RX_RING_SIZE];
+static volatile uint16_t ec25_rx_head = 0U;
+static volatile uint16_t ec25_rx_tail = 0U;
+
+/* USER CODE BEGIN 0 */
+
+/**
+  * @brief Start continuous UART4 reception, one byte per interrupt.
+  */
+static void EC25_StartUartReceiver(void)
+{
+    if (HAL_UART_Receive_IT(&huart4, &ec25_rx_byte, 1U) == HAL_OK)
+    {
+        ec25_uart_rx_active = 1U;
+        ec25_uart_rx_restart_pending = 0U;
+    }
+    else
+    {
+        ec25_uart_rx_active = 0U;
+        ec25_uart_rx_restart_pending = 1U;
+        ec25_uart_rx_rearm_error_count++;
+    }
+}
+
+/**
+  * @brief UART4 receive-complete callback.
+  *        Save each byte quickly, then immediately arm the next reception.
+  */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+    uint16_t next_head;
+
+    if (huart->Instance == UART4)
+    {
+        next_head = (uint16_t)((ec25_rx_head + 1U) & EC25_RX_RING_MASK);
+
+        if (next_head != ec25_rx_tail)
+        {
+            ec25_rx_ring[ec25_rx_head] = ec25_rx_byte;
+            ec25_rx_head = next_head;
+            ec25_uart_rx_byte_count++;
+        }
+        else
+        {
+            /* Main code is not consuming bytes fast enough. */
+            ec25_uart_rx_overflow_count++;
+        }
+
+        /* Re-arm before leaving the interrupt callback. */
+        if (HAL_UART_Receive_IT(&huart4, &ec25_rx_byte, 1U) == HAL_OK)
+        {
+            ec25_uart_rx_active = 1U;
+        }
+        else
+        {
+            ec25_uart_rx_active = 0U;
+            ec25_uart_rx_restart_pending = 1U;
+            ec25_uart_rx_rearm_error_count++;
+        }
+    }
+}
+
+/**
+  * @brief Record UART4 errors. Recovery is attempted from the main loop.
+  */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance == UART4)
+    {
+        ec25_uart_last_error_code = huart->ErrorCode;
+        ec25_uart_error_count++;
+        ec25_uart_rx_active = 0U;
+        ec25_uart_rx_restart_pending = 1U;
+    }
+}
+
+/**
+  * @brief Recover/re-arm UART4 if an interrupt reception ended with an error.
+  */
+static void EC25_ServiceUartReceiver(void)
+{
+    if (ec25_uart_rx_restart_pending != 0U)
+    {
+        /* Clear common UART error flags before attempting to arm reception. */
+        __HAL_UART_CLEAR_PEFLAG(&huart4);
+        __HAL_UART_CLEAR_FEFLAG(&huart4);
+        __HAL_UART_CLEAR_NEFLAG(&huart4);
+        __HAL_UART_CLEAR_OREFLAG(&huart4);
+
+        EC25_StartUartReceiver();
+    }
+}
+
+/**
+  * @brief Drain bytes received outside a command/response transaction.
+  *        This prevents unsolicited modem messages from filling the ring.
+  *        The buffer retains the most recent 255 bytes for Keil Watch.
+  */
+static void EC25_ServiceIdleRx(void)
+{
+    uint8_t value;
+    uint16_t length;
+
+    while (EC25_PopRxByte(&value) != 0U)
+    {
+        length = ec25_unsolicited_rx_length;
+
+        if (length < (sizeof(ec25_unsolicited_rx_buffer) - 1U))
+        {
+            ec25_unsolicited_rx_buffer[length] = (char)value;
+            length++;
+        }
+        else
+        {
+            (void)memmove(ec25_unsolicited_rx_buffer,
+                          &ec25_unsolicited_rx_buffer[1],
+                          sizeof(ec25_unsolicited_rx_buffer) - 2U);
+            ec25_unsolicited_rx_buffer[sizeof(ec25_unsolicited_rx_buffer) - 2U] = (char)value;
+            ec25_unsolicited_rx_overflow_count++;
+            length = (uint16_t)(sizeof(ec25_unsolicited_rx_buffer) - 1U);
+        }
+
+        ec25_unsolicited_rx_buffer[length] = '\0';
+        ec25_unsolicited_rx_length = length;
+    }
+}
+
+/**
+  * @brief Remove any bytes left over from boot/previous command before a new
+  *        AT command. The UART interrupt itself remains armed.
+  */
+static void EC25_ClearRxRing(void)
+{
+    __disable_irq();
+    ec25_rx_head = 0U;
+    ec25_rx_tail = 0U;
+    __enable_irq();
+
+    ec25_last_response[0] = '\0';
+}
+
+/**
+  * @brief Non-blocking pop from the UART RX ring.
+  */
+static uint8_t EC25_PopRxByte(uint8_t *value)
+{
+    uint16_t tail;
+
+    if (value == NULL)
+    {
+        return 0U;
+    }
+
+    tail = ec25_rx_tail;
+    if (tail == ec25_rx_head)
+    {
+        return 0U;
+    }
+
+    *value = ec25_rx_ring[tail];
+    ec25_rx_tail = (uint16_t)((tail + 1U) & EC25_RX_RING_MASK);
+    return 1U;
+}
+
+static uint8_t EC25_ResponseIsOK(void)
+{
+    return (strstr(ec25_last_response, "OK\r\n") != NULL) ? 1U : 0U;
+}
+
+static uint8_t EC25_ResponseIsError(void)
+{
+    if (strstr(ec25_last_response, "ERROR\r\n") != NULL)
+    {
+        return 1U;
+    }
+
+    if ((strstr(ec25_last_response, "+CME ERROR:") != NULL) ||
+        (strstr(ec25_last_response, "+CMS ERROR:") != NULL))
+    {
+        return 1U;
+    }
+
+    return 0U;
+}
+
+static void EC25_CopyLastResponse(char *destination, uint16_t destination_size)
+{
+    if ((destination == NULL) || (destination_size == 0U))
+    {
+        return;
+    }
+
+    (void)strncpy(destination, ec25_last_response, destination_size - 1U);
+    destination[destination_size - 1U] = '\0';
+}
+
+/**
+  * @brief Send one AT command and wait for its final OK/ERROR response.
+  * @return EC25_CMD_OK, EC25_CMD_MODEM_ERROR, EC25_CMD_TIMEOUT or
+  *         EC25_CMD_TX_ERROR.
+  *
+  * command must end with carriage return, normally "\r\n".
+  */
+static uint8_t EC25_SendCommand(const char *command, uint32_t timeout_ms)
+{
+    uint32_t start_tick;
+    uint16_t response_length = 0U;
+    uint8_t received_byte;
+    HAL_StatusTypeDef tx_status;
+
+    if (command == NULL)
+    {
+        ec25_last_command_result = EC25_CMD_TX_ERROR;
+        return EC25_CMD_TX_ERROR;
+    }
+
+    (void)strncpy(ec25_last_command, command, sizeof(ec25_last_command) - 1U);
+    ec25_last_command[sizeof(ec25_last_command) - 1U] = '\0';
+
+    EC25_ClearRxRing();
+    ec25_command_count++;
+
+    tx_status = HAL_UART_Transmit(&huart4,
+                                  (uint8_t *)command,
+                                  (uint16_t)strlen(command),
+                                  EC25_UART_TX_TIMEOUT_MS);
+
+    if (tx_status != HAL_OK)
+    {
+        ec25_last_command_result = EC25_CMD_TX_ERROR;
+        ec25_command_fail_count++;
+        return EC25_CMD_TX_ERROR;
+    }
+
+    start_tick = HAL_GetTick();
+
+    while ((uint32_t)(HAL_GetTick() - start_tick) < timeout_ms)
+    {
+        EC25_ServiceUartReceiver();
+
+        while (EC25_PopRxByte(&received_byte) != 0U)
+        {
+            if (response_length < (sizeof(ec25_last_response) - 1U))
+            {
+                ec25_last_response[response_length++] = (char)received_byte;
+                ec25_last_response[response_length] = '\0';
+            }
+
+            if (EC25_ResponseIsOK() != 0U)
+            {
+                ec25_last_command_result = EC25_CMD_OK;
+                ec25_command_pass_count++;
+                return EC25_CMD_OK;
+            }
+
+            if (EC25_ResponseIsError() != 0U)
+            {
+                ec25_last_command_result = EC25_CMD_MODEM_ERROR;
+                ec25_command_fail_count++;
+                return EC25_CMD_MODEM_ERROR;
+            }
+        }
+
+        HAL_Delay(1U);
+    }
+
+    ec25_last_command_result = EC25_CMD_TIMEOUT;
+    ec25_command_fail_count++;
+    return EC25_CMD_TIMEOUT;
+}
+
+static void EC25_RunOneTest(const char *command,
+                            uint32_t timeout_ms,
+                            volatile uint8_t *result,
+                            char *response_copy,
+                            uint16_t response_copy_size)
+{
+    uint8_t local_result;
+
+    local_result = EC25_SendCommand(command, timeout_ms);
+
+    if (result != NULL)
+    {
+        *result = local_result;
+    }
+
+    if ((response_copy != NULL) && (response_copy_size > 0U))
+    {
+        EC25_CopyLastResponse(response_copy, response_copy_size);
+    }
+
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+}
+
+/**
+  * @brief Run basic AT communication tests only. This does not register on LTE
+  *        or activate a PDP/data connection.
+  */
+static void EC25_RunATTestSequence(void)
+{
+    ec25_test_complete = 0U;
+    ec25_at_link_ready = 0U;
+    ec25_all_basic_tests_passed = 0U;
+    ec25_test_stage = 10U;
+
+    ec25_at_result = EC25_CMD_NOT_RUN;
+    ec25_ate0_result = EC25_CMD_NOT_RUN;
+    ec25_ati_result = EC25_CMD_NOT_RUN;
+    ec25_cgmr_result = EC25_CMD_NOT_RUN;
+    ec25_ipr_result = EC25_CMD_NOT_RUN;
+    ec25_cmee_result = EC25_CMD_NOT_RUN;
+    ec25_csq_result = EC25_CMD_NOT_RUN;
+    ec25_cpin_result = EC25_CMD_NOT_RUN;
+
+    /* 1. Basic UART/modem response test. */
+    EC25_RunOneTest("AT\r\n", EC25_AT_DEFAULT_TIMEOUT_MS,
+                    &ec25_at_result, NULL, 0U);
+
+    if (ec25_at_result != EC25_CMD_OK)
+    {
+        ec25_test_stage = 99U; /* No response to the very first AT command. */
+        ec25_test_complete = 1U;
+        HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_RESET);
+        return;
+    }
+
+    ec25_at_link_ready = 1U;
+    HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_SET);
+
+    /* 2. Disable command echo to make later responses easier to parse. */
+    ec25_test_stage = 20U;
+    EC25_RunOneTest("ATE0\r\n", EC25_AT_DEFAULT_TIMEOUT_MS,
+                    &ec25_ate0_result, NULL, 0U);
+
+    /* 3. Read module product identification. */
+    ec25_test_stage = 30U;
+    EC25_RunOneTest("ATI\r\n", EC25_AT_DEFAULT_TIMEOUT_MS,
+                    &ec25_ati_result,
+                    ec25_ati_response, sizeof(ec25_ati_response));
+
+    /* 4. Read modem firmware revision. */
+    ec25_test_stage = 40U;
+    EC25_RunOneTest("AT+CGMR\r\n", EC25_AT_DEFAULT_TIMEOUT_MS,
+                    &ec25_cgmr_result,
+                    ec25_cgmr_response, sizeof(ec25_cgmr_response));
+
+    /* 5. Verify the current UART rate; this is a read-only query. */
+    ec25_test_stage = 50U;
+    EC25_RunOneTest("AT+IPR?\r\n", EC25_AT_DEFAULT_TIMEOUT_MS,
+                    &ec25_ipr_result,
+                    ec25_ipr_response, sizeof(ec25_ipr_response));
+
+    /* 6. Request verbose modem error strings for later stages. */
+    ec25_test_stage = 60U;
+    EC25_RunOneTest("AT+CMEE=2\r\n", EC25_AT_DEFAULT_TIMEOUT_MS,
+                    &ec25_cmee_result, NULL, 0U);
+
+    /* 7. Read signal quality. This does not require an active data session. */
+    ec25_test_stage = 70U;
+    EC25_RunOneTest("AT+CSQ\r\n", EC25_AT_LONG_TIMEOUT_MS,
+                    &ec25_csq_result,
+                    ec25_csq_response, sizeof(ec25_csq_response));
+
+    /* 8. Check SIM state. A modem ERROR here can indicate a SIM issue while
+          UART AT communication itself is already proven to work. */
+    ec25_test_stage = 80U;
+    EC25_RunOneTest("AT+CPIN?\r\n", EC25_AT_LONG_TIMEOUT_MS,
+                    &ec25_cpin_result,
+                    ec25_cpin_response, sizeof(ec25_cpin_response));
+
+    /* The key communication test is the ability to exchange AT commands.
+       CPIN/CSQ results are recorded separately because SIM/network status can
+       vary independently of UART electrical communication. */
+    if ((ec25_at_result == EC25_CMD_OK) &&
+        (ec25_ate0_result == EC25_CMD_OK) &&
+        (ec25_ati_result == EC25_CMD_OK) &&
+        (ec25_cgmr_result == EC25_CMD_OK) &&
+        (ec25_ipr_result == EC25_CMD_OK))
+    {
+        ec25_all_basic_tests_passed = 1U;
+    }
+    else
+    {
+        ec25_all_basic_tests_passed = 0U;
+    }
+
+    ec25_test_stage = 90U;
+    ec25_test_complete = 1U;
+}
+
+/**
+  * @brief Power up EC25 according to this board's transistor-control polarity.
+  *
+  * PC1 LOW enables the board's VBAT_3.8V regulator path.
+  * PC0 HIGH turns on Q1, pulling EC25 PWRKEY low for 800 ms.
+  * RESET_N is left released; no reset pulse is needed for normal cold boot.
+  */
+static void EC25_PowerOn(void)
+{
+    ec25_test_stage = 1U;
+    ec25_power_stage = 1U;
+    ec25_power_on_complete = 0U;
+
+    /* Keep modem control lines inactive while preparing the power sequence. */
+    HAL_GPIO_WritePin(EC25_PWRKEY_MCU_PORT, EC25_PWRKEY_MCU_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(EC25_VBUS_CTRL_MCU_PORT, EC25_VBUS_CTRL_MCU_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(EC25_RESET_MCU_PORT, EC25_RESET_MCU_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(EC25_WAKEUP_MCU_PORT, EC25_WAKEUP_MCU_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(EC25_W_DISABLE_MCU_PORT, EC25_W_DISABLE_MCU_PIN, GPIO_PIN_RESET);
+
+    /* Schematic polarity: PC1 LOW turns Q2 OFF. R12 then pulls U13 EN HIGH,
+       enabling the 3.8 V EC25 supply. PC1 is deliberately initialized HIGH
+       in MX_GPIO_Init(), so the modem rail is not enabled before this point. */
+    HAL_GPIO_WritePin(EC25_VBAT_EN_MCU_PORT, EC25_VBAT_EN_MCU_PIN, GPIO_PIN_RESET);
+    ec25_power_stage = 2U; /* VBAT enable command issued; 3 s rail settling starts. */
+    HAL_Delay(EC25_VBAT_STABILIZE_MS);
+    ec25_power_stage = 3U; /* Rail settling delay completed. */
+
+    /* Q1 pulls the EC25 PWRKEY pin low while PC0 is HIGH. */
+    HAL_GPIO_WritePin(EC25_PWRKEY_MCU_PORT, EC25_PWRKEY_MCU_PIN, GPIO_PIN_SET);
+    ec25_power_stage = 4U;
+    HAL_Delay(EC25_PWRKEY_LOW_TIME_MS);
+    HAL_GPIO_WritePin(EC25_PWRKEY_MCU_PORT, EC25_PWRKEY_MCU_PIN, GPIO_PIN_RESET);
+    ec25_power_stage = 5U; /* PWRKEY released; modem booting. */
+
+    ec25_test_stage = 2U;
+    HAL_Delay(EC25_UART_STARTUP_WAIT_MS);
+    ec25_power_stage = 6U; /* Full UART startup wait completed. */
+    ec25_power_on_complete = 1U;
+}
+
+/* USER CODE END 0 */
+
+/**
+  * @brief The application entry point.
+  */
+int main(void)
+{
+    /* Capture reset flags before changing clock/peripheral configuration.
+       BORRSTF can indicate a brown-out during EC25 VBAT rail turn-on. */
+    ec25_reset_cause_flags = RCC->CSR;
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+
+    HAL_Init();
+    SystemClock_Config();
+
+    MX_GPIO_Init();
+    MX_UART4_Init();
+
+    /* Arm continuous receive BEFORE powering on the modem, so any UART output
+       after boot is captured. UART4 interrupt must be enabled in CubeMX. */
+    EC25_StartUartReceiver();
+
+    EC25_PowerOn();
+
+    /* Discard any boot-time noise/URCs; first AT command starts with a clean
+       software receive queue. The hardware receiver remains active. */
+    EC25_ClearRxRing();
+
+    EC25_RunATTestSequence();
+
+    while (1)
+    {
+        EC25_ServiceUartReceiver();
+        EC25_ServiceIdleRx();
+
+        /* Set ec25_run_test_request = 1 in Keil Watch to run the AT suite again. */
+        if (ec25_run_test_request != 0U)
+        {
+            ec25_run_test_request = 0U;
+            EC25_RunATTestSequence();
+        }
+
+        HAL_Delay(5U);
+    }
+}
+
+/**
+  * @brief System Clock Configuration - retained from your supplied firmware.
+  */
+void SystemClock_Config(void)
+{
+    RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+    RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+    __HAL_RCC_PWR_CLK_ENABLE();
+    __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+    RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_LSI | RCC_OSCILLATORTYPE_HSE;
+    RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+    RCC_OscInitStruct.LSIState = RCC_LSI_ON;
+    RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+    RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+    RCC_OscInitStruct.PLL.PLLM = 4;
+    RCC_OscInitStruct.PLL.PLLN = 180;
+    RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+    RCC_OscInitStruct.PLL.PLLQ = 2;
+    RCC_OscInitStruct.PLL.PLLR = 2;
+
+    if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    if (HAL_PWREx_EnableOverDrive() != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK |
+                                  RCC_CLOCKTYPE_SYSCLK |
+                                  RCC_CLOCKTYPE_PCLK1 |
+                                  RCC_CLOCKTYPE_PCLK2;
+    RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+    RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+
+    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
+    {
+        Error_Handler();
+    }
+}
+
+/**
+  * @brief UART4 Initialization Function.
+  *        PA0 = UART4_TX, PA1 = UART4_RX as shown in your schematic.
+  */
+static void MX_UART4_Init(void)
+{
+    huart4.Instance = UART4;
+    huart4.Init.BaudRate = EC25_UART_BAUDRATE;
+    huart4.Init.WordLength = UART_WORDLENGTH_8B;
+    huart4.Init.StopBits = UART_STOPBITS_1;
+    huart4.Init.Parity = UART_PARITY_NONE;
+    huart4.Init.Mode = UART_MODE_TX_RX;
+    huart4.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+    huart4.Init.OverSampling = UART_OVERSAMPLING_16;
+
+    if (HAL_UART_Init(&huart4) != HAL_OK)
+    {
+        Error_Handler();
+    }
+}
+
+/**
+  * @brief GPIO Initialization Function.
+  *        EC25 power/control signals are on PC0..PC5; user LED is PC8.
+  */
+static void MX_GPIO_Init(void)
+{
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+
+    /* Safe initial levels:
+       PC0 LOW: PWRKEY transistor OFF (released)
+       PC1 HIGH: Q2 ON, U13 EN pulled LOW, EC25 3.8 V regulator DISABLED
+       PC2 LOW: USB VBUS switch OFF
+       PC3 LOW: RESET transistor OFF (RESET_N released)
+       PC4 LOW: WAKEUP transistor OFF
+       PC5 LOW: W_DISABLE transistor OFF (radio not disabled)
+       PC8 LOW: user LED OFF
+       IMPORTANT: set PC1 HIGH before configuring it as output, so VBAT is
+       not accidentally enabled during GPIO initialization. */
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_1, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(GPIOC,
+                      GPIO_PIN_0 | GPIO_PIN_2 | GPIO_PIN_3 |
+                      GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_8,
+                      GPIO_PIN_RESET);
+
+    GPIO_InitStruct.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 |
+                          GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
+                          GPIO_PIN_8;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+}
+
+/**
+  * @brief Error Handler.
+  */
+void Error_Handler(void)
+{
+    __disable_irq();
+    while (1)
+    {
+        /* A hard initialization error holds here. */
+    }
+}
+
+#ifdef USE_FULL_ASSERT
+void assert_failed(uint8_t *file, uint32_t line)
+{
+    (void)file;
+    (void)line;
+}
+#endif
