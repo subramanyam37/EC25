@@ -2,7 +2,7 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : STM32F446 + Quectel EC25-E LTE registration test
+  * @brief          : STM32F446 + Quectel EC25-E MQTT command support test
   ******************************************************************************
   * Purpose:
   *   1. Power the EC25-E using the existing board PC0..PC5 control signals.
@@ -10,12 +10,16 @@
   *   3. Verify basic AT communication and SIM CPIN readiness as prerequisites.
   *   4. Poll AT+CEREG? until LTE/EPS registration succeeds, is denied, or the
   *      configured registration timeout expires.
-  *   5. After registration, query operator, access technology/band and packet
-  *      service attachment as separate diagnostics.
+  *   5. Query operator, access technology/band and packet attachment.
+  *   6. Configure Vi APN "www", activate PDP context 1 and verify its IP.
+  *   7. Read configured DNS server settings and resolve broker.emqx.io using
+  *      AT+QIDNSGIP. The address is delivered asynchronously as a URC.
+  *   8. Open a TCP client socket to broker.emqx.io:1883, verify it, and close it.
+  *   9. Query EC25 firmware revision and test MQTT AT-command availability.
   *
-  * This is a SEPARATE LTE-REGISTRATION TEST APPLICATION. It does not configure
-  * APN/PDP contexts, activate mobile data, open TCP sockets, run HTTP, or use
-  * MQTT. It does not change radio bands or network scan preferences.
+  * This stage checks MQTT command support only. It does not connect to the
+  * MQTT broker or publish/subscribe yet. All MQTT capability checks use AT
+  * test commands (AT+...=?) and do not modify MQTT settings.
   *
   * Hardware mapping is based on Main_MCU_BLE_V3.1 schematic:
   *   PA0=UART4_TX, PA1=UART4_RX through the TXS0108 level translator.
@@ -68,6 +72,25 @@ static uint8_t EC25_ParseSingleValue(const char *response, const char *tag,
 static void EC25_PowerOn(void);
 static void EC25_RunLTERegistrationTest(void);
 static void EC25_RunPostRegistrationDiagnostics(void);
+static void EC25_RunPDPContextTest(void);
+static void EC25_RunDnsTest(void);
+static void EC25_RunTcpTest(void);
+static void EC25_RunMqttSupportTest(void);
+static void EC25_ClearUrcTextOnly(void);
+static uint8_t EC25_WaitForTcpOpenResult(uint32_t timeout_ms);
+static uint8_t EC25_ParseTcpOpenResult(const char *response, uint16_t *error_code);
+static uint8_t EC25_ParseTcpStateConnected(const char *response);
+static uint8_t EC25_ParseUnsignedField(const char **cursor, uint32_t *value);
+static void EC25_ClearUrcCapture(void);
+static uint8_t EC25_ParseDnsIPv4(const char *response, char *ip, uint16_t ip_size);
+static uint8_t EC25_WaitForDnsResult(uint32_t timeout_ms);
+static uint8_t EC25_ParseQIACTContext(const char *response,
+                                      uint8_t wanted_context,
+                                      uint8_t *context_state,
+                                      uint8_t *context_type,
+                                      char *ip_address,
+                                      uint16_t ip_size);
+static uint8_t EC25_IsValidIPAddress(const char *ip_address);
 static void EC25_WaitAndService(uint32_t duration_ms);
 
 /* Configuration -------------------------------------------------------------*/
@@ -77,6 +100,31 @@ static void EC25_WaitAndService(uint32_t duration_ms);
 #define EC25_SIM_CHECK_TIMEOUT_MS           5000U
 #define EC25_REG_QUERY_TIMEOUT_MS           3000U
 #define EC25_DIAGNOSTIC_TIMEOUT_MS          5000U
+
+/* PDP context settings for the Vi India SIM. Vi's official APN guidance
+   lists "www" for Android/Windows data devices. Change only if the SIM
+   operator/account supplies a different APN. */
+#define EC25_PDP_CONTEXT_ID                 1U
+#define EC25_PDP_CONTEXT_TYPE_IPV4          1U
+#define EC25_PDP_APN                        "www"
+#define EC25_PDP_USERNAME                   ""
+#define EC25_PDP_PASSWORD                   ""
+#define EC25_PDP_AUTH_NONE                  0U
+#define EC25_PDP_ACTIVATE_TIMEOUT_MS        180000U /* Quectel: up to 150 s */
+#define EC25_PDP_DEACTIVATE_TIMEOUT_MS      45000U  /* Quectel: up to 40 s */
+#define EC25_PDP_CONFIG_COMMAND             "AT+QICSGP=1,1,\"" EC25_PDP_APN "\",\"\",\"\",0\r\n"
+
+/* DNS test settings. This stage resolves the same public MQTT broker hostname
+   that will be used later, but does not open a TCP socket or MQTT session. */
+#define EC25_DNS_TEST_HOSTNAME              "broker.emqx.io"
+#define EC25_DNS_QUERY_TIMEOUT_MS            65000U /* Quectel specifies up to 60 s */
+
+/* TCP connection test: connect only; do not send raw data to an MQTT port. */
+#define EC25_TCP_TEST_HOSTNAME               "broker.emqx.io"
+#define EC25_TCP_TEST_REMOTE_PORT            1883U
+#define EC25_TCP_CONNECT_ID                  0U
+#define EC25_TCP_OPEN_URC_TIMEOUT_MS         150000U /* Quectel maximum */
+#define EC25_TCP_CLOSE_TIMEOUT_MS            15000U
 
 #define EC25_RX_RING_SIZE                  1024U
 #define EC25_RX_RING_MASK                  (EC25_RX_RING_SIZE - 1U)
@@ -115,7 +163,7 @@ static void EC25_WaitAndService(uint32_t duration_ms);
 /* Keil Watch diagnostics ----------------------------------------------------*/
 volatile uint8_t ec25_power_on_complete = 0U;
 volatile uint8_t ec25_power_stage = 0U;
-volatile uint8_t ec25_test_stage = 0U; /* 10=prerequisites, 20=registration polling, 30=post-registration queries, 40=complete */
+volatile uint8_t ec25_test_stage = 0U; /* 10=prerequisites, 20=registration, 30=diagnostics, 40=LTE complete */
 volatile uint32_t ec25_reset_cause_flags = 0U;
 
 volatile uint8_t ec25_uart_rx_active = 0U;
@@ -150,6 +198,90 @@ volatile uint8_t ec25_cgatt_result = EC25_CMD_NOT_RUN;
 volatile uint8_t ec25_packet_attached = 0U;
 volatile uint8_t ec25_all_registration_diagnostics_passed = 0U;
 
+/* APN / PDP / IP allocation diagnostics. */
+volatile uint8_t ec25_pdp_test_started = 0U;
+volatile uint8_t ec25_pdp_test_complete = 0U;
+volatile uint8_t ec25_pdp_prerequisites_passed = 0U;
+volatile uint8_t ec25_qiact_before_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_qiact_before_context_active = 0U;
+volatile uint8_t ec25_qideact_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_qicsgp_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_qicsgp_query_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_apn_configured = 0U;
+volatile uint8_t ec25_qiact_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_qiact_query_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_pdp_context_state = 0U;
+volatile uint8_t ec25_pdp_context_type = 0U;
+volatile uint8_t ec25_pdp_context_active = 0U;
+volatile uint8_t ec25_ip_address_valid = 0U;
+volatile uint8_t ec25_pdp_test_passed = 0U;
+volatile uint8_t ec25_run_pdp_request = 0U;
+volatile uint8_t ec25_run_dns_request = 0U;
+volatile uint32_t ec25_pdp_elapsed_ms = 0U;
+
+/* DNS resolution diagnostics. */
+volatile uint8_t ec25_dns_test_started = 0U;
+volatile uint8_t ec25_dns_test_complete = 0U;
+volatile uint8_t ec25_dns_prerequisites_passed = 0U;
+volatile uint8_t ec25_dns_config_query_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_dns_query_command_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_dns_urc_seen = 0U;
+/* 1 = firmware emitted "dnsgip"; 2 = firmware emitted legacy "dnsqip". */
+volatile uint8_t ec25_dns_urc_tag = 0U;
+volatile uint8_t ec25_dns_ip_valid = 0U;
+volatile uint8_t ec25_dns_test_passed = 0U;
+volatile uint32_t ec25_dns_elapsed_ms = 0U;
+char ec25_dns_config_response[192];
+char ec25_dns_query_response[192];
+char ec25_dns_urc_response[256];
+char ec25_dns_resolved_ip[48];
+
+/* TCP socket test diagnostics. Result codes use EC25_CMD_* values above. */
+volatile uint8_t ec25_tcp_test_started = 0U;
+volatile uint8_t ec25_tcp_test_complete = 0U;
+volatile uint8_t ec25_tcp_prerequisites_passed = 0U;
+volatile uint8_t ec25_tcp_qioopen_command_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_tcp_open_urc_seen = 0U;
+volatile uint16_t ec25_tcp_open_error_code = 0xFFFFU;
+volatile uint8_t ec25_tcp_open_passed = 0U;
+volatile uint8_t ec25_tcp_qistate_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_tcp_socket_connected = 0U;
+volatile uint8_t ec25_tcp_qiclose_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_tcp_test_passed = 0U;
+volatile uint32_t ec25_tcp_open_elapsed_ms = 0U;
+volatile uint8_t ec25_run_tcp_request = 0U;
+char ec25_tcp_open_response[192];
+char ec25_tcp_urc_response[256];
+char ec25_tcp_state_response[512];
+char ec25_tcp_close_response[128];
+
+/* MQTT command-support test diagnostics. These are test commands only; no
+   MQTT client is opened and no broker session is created in this stage. */
+volatile uint8_t ec25_mqtt_support_test_started = 0U;
+volatile uint8_t ec25_mqtt_support_test_complete = 0U;
+volatile uint8_t ec25_mqtt_support_prerequisites_passed = 0U;
+volatile uint8_t ec25_mqtt_qgmr_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtcfg_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtopen_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtconn_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtsub_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtpub_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtpubex_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtdisc_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_qmtclose_test_result = EC25_CMD_NOT_RUN;
+volatile uint8_t ec25_mqtt_core_commands_supported = 0U;
+volatile uint8_t ec25_mqtt_publish_command_supported = 0U;
+volatile uint8_t ec25_run_mqtt_support_request = 0U;
+char ec25_mqtt_firmware_revision[128];
+char ec25_mqtt_qmtcfg_response[512];
+char ec25_mqtt_qmtopen_response[256];
+char ec25_mqtt_qmtconn_response[256];
+char ec25_mqtt_qmtsub_response[256];
+char ec25_mqtt_qmtpub_response[256];
+char ec25_mqtt_qmtpubex_response[256];
+char ec25_mqtt_qmtdisc_response[256];
+char ec25_mqtt_qmtclose_response[256];
+
 volatile uint8_t ec25_last_command_result = EC25_CMD_NOT_RUN;
 volatile uint32_t ec25_command_count = 0U;
 volatile uint32_t ec25_command_pass_count = 0U;
@@ -163,6 +295,13 @@ char ec25_cereg_response[256];
 char ec25_cops_response[256];
 char ec25_qnwinfo_response[192];
 char ec25_cgatt_response[128];
+char ec25_qiact_before_response[256];
+char ec25_qideact_response[128];
+char ec25_qicsgp_response[256];
+char ec25_qicsgp_query_response[256];
+char ec25_qiact_response[256];
+char ec25_qiact_query_response[256];
+char ec25_pdp_ip_address[64];
 char ec25_urc_capture[256];
 volatile uint16_t ec25_urc_capture_length = 0U;
 volatile uint32_t ec25_urc_capture_overflow_count = 0U;
@@ -626,6 +765,923 @@ static void EC25_RunPostRegistrationDiagnostics(void)
          (ec25_cgatt_result == EC25_CMD_OK)) ? 1U : 0U;
 }
 
+/* Parse one +QIACT context record. Expected form:\n * +QIACT: <contextID>,<context_state>,<context_type>,"<IP address>"\n * context_state 1 means active. A missing context line means inactive.\n */
+static uint8_t EC25_ParseQIACTContext(const char *response,
+                                      uint8_t wanted_context,
+                                      uint8_t *context_state,
+                                      uint8_t *context_type,
+                                      char *ip_address,
+                                      uint16_t ip_size)
+{
+    const char *p;
+    const char *end;
+    uint16_t value;
+    uint8_t field;
+    uint8_t parsed[3];
+    uint16_t ip_length;
+
+    if ((response == NULL) || (context_state == NULL) ||
+        (context_type == NULL) || (ip_address == NULL) || (ip_size == 0U))
+    {
+        return 0U;
+    }
+
+    ip_address[0] = '\0';
+    p = response;
+
+    while ((p = strstr(p, "+QIACT:")) != NULL)
+    {
+        p += strlen("+QIACT:");
+        while ((*p == ' ') || (*p == '\t')) p++;
+
+        for (field = 0U; field < 3U; field++)
+        {
+            value = 0U;
+            if ((*p < '0') || (*p > '9')) break;
+            while ((*p >= '0') && (*p <= '9'))
+            {
+                value = (uint16_t)(value * 10U + (uint16_t)(*p - '0'));
+                if (value > 255U) break;
+                p++;
+            }
+            if (value > 255U) break;
+            parsed[field] = (uint8_t)value;
+            while ((*p == ' ') || (*p == '\t')) p++;
+            if (field < 2U)
+            {
+                if (*p != ',') break;
+                p++;
+                while ((*p == ' ') || (*p == '\t')) p++;
+            }
+        }
+
+        if (field != 3U)
+        {
+            continue;
+        }
+
+        if (parsed[0] == wanted_context)
+        {
+            *context_state = parsed[1];
+            *context_type = parsed[2];
+
+            /* IP address is an optional quoted fourth field. */
+            if (*p == ',')
+            {
+                p++;
+                while ((*p == ' ') || (*p == '\t')) p++;
+                if (*p == '"')
+                {
+                    p++;
+                    end = strchr(p, '"');
+                    if (end != NULL)
+                    {
+                        ip_length = (uint16_t)(end - p);
+                        if (ip_length >= ip_size) ip_length = (uint16_t)(ip_size - 1U);
+                        (void)memcpy(ip_address, p, ip_length);
+                        ip_address[ip_length] = '\0';
+                    }
+                }
+            }
+            return 1U;
+        }
+
+        /* Continue searching after this record. */
+    }
+
+    return 0U;
+}
+
+static uint8_t EC25_IsValidIPAddress(const char *ip_address)
+{
+    uint8_t octet_count = 0U;
+    uint16_t octet_value = 0U;
+    uint8_t digit_count = 0U;
+    uint8_t all_zero = 1U;
+    const char *p;
+
+    if ((ip_address == NULL) || (ip_address[0] == '\0')) return 0U;
+
+    /* This test explicitly requests IPv4 (context_type=1). */
+    p = ip_address;
+    while (*p != '\0')
+    {
+        if ((*p >= '0') && (*p <= '9'))
+        {
+            digit_count++;
+            octet_value = (uint16_t)(octet_value * 10U + (uint16_t)(*p - '0'));
+            if ((octet_value > 255U) || (digit_count > 3U)) return 0U;
+            if (*p != '0') all_zero = 0U;
+        }
+        else if (*p == '.')
+        {
+            if ((digit_count == 0U) || (octet_count >= 3U)) return 0U;
+            octet_count++;
+            octet_value = 0U;
+            digit_count = 0U;
+        }
+        else
+        {
+            return 0U;
+        }
+        p++;
+    }
+
+    if ((octet_count != 3U) || (digit_count == 0U) || (all_zero != 0U))
+        return 0U;
+
+    return 1U;
+}
+
+/* APN/PDP test. This runs only after LTE registration has been confirmed.
+ * It checks the context first, deactivates an already-active context 1 so the
+ * requested APN is applied cleanly, configures QICSGP, activates QIACT, and
+ * verifies the assigned address using QIACT?. It does not open sockets. */
+static void EC25_RunPDPContextTest(void)
+{
+    uint8_t context_state;
+    uint8_t context_type;
+    uint32_t start_tick;
+
+    ec25_pdp_test_started = 1U;
+    ec25_pdp_test_complete = 0U;
+    HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_RESET);
+    ec25_pdp_prerequisites_passed = 0U;
+    ec25_qiact_before_result = EC25_CMD_NOT_RUN;
+    ec25_qiact_before_context_active = 0U;
+    ec25_qideact_result = EC25_CMD_NOT_RUN;
+    ec25_qicsgp_result = EC25_CMD_NOT_RUN;
+    ec25_qicsgp_query_result = EC25_CMD_NOT_RUN;
+    ec25_qiact_result = EC25_CMD_NOT_RUN;
+    ec25_qiact_query_result = EC25_CMD_NOT_RUN;
+    ec25_apn_configured = 0U;
+    ec25_pdp_context_state = 0U;
+    ec25_pdp_context_type = 0U;
+    ec25_pdp_context_active = 0U;
+    ec25_ip_address_valid = 0U;
+    ec25_pdp_test_passed = 0U;
+    ec25_pdp_elapsed_ms = 0U;
+    ec25_pdp_ip_address[0] = '\0';
+    ec25_qiact_before_response[0] = '\0';
+    ec25_qideact_response[0] = '\0';
+    ec25_qicsgp_response[0] = '\0';
+    ec25_qicsgp_query_response[0] = '\0';
+    ec25_qiact_response[0] = '\0';
+    ec25_qiact_query_response[0] = '\0';
+
+    /* Registration is a prerequisite; do not attempt PDP activation without it. */
+    if ((ec25_lte_registered == 0U) || (ec25_sim_cpin_ready == 0U))
+    {
+        ec25_pdp_test_complete = 1U;
+        return;
+    }
+    ec25_pdp_prerequisites_passed = 1U;
+
+    /* Check whether context 1 is already active from a previous test run. */
+    ec25_qiact_before_result =
+        EC25_SendCommand("AT+QIACT?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_qiact_before_response,
+                          sizeof(ec25_qiact_before_response));
+    if (ec25_qiact_before_result != EC25_CMD_OK)
+    {
+        ec25_pdp_test_complete = 1U;
+        return;
+    }
+
+    context_state = 0U;
+    context_type = 0U;
+    if (EC25_ParseQIACTContext(ec25_qiact_before_response,
+                               EC25_PDP_CONTEXT_ID,
+                               &context_state,
+                               &context_type,
+                               ec25_pdp_ip_address,
+                               sizeof(ec25_pdp_ip_address)) != 0U)
+    {
+        ec25_pdp_context_state = context_state;
+        ec25_pdp_context_type = context_type;
+        if (context_state == 1U)
+        {
+            ec25_qiact_before_context_active = 1U;
+            /* Deactivate only context 1; do not disturb other context IDs. */
+            ec25_qideact_result =
+                EC25_SendCommand("AT+QIDEACT=1\r\n",
+                                 EC25_PDP_DEACTIVATE_TIMEOUT_MS);
+            EC25_CopyLastResponse(ec25_qideact_response,
+                                  sizeof(ec25_qideact_response));
+            if (ec25_qideact_result != EC25_CMD_OK)
+            {
+                ec25_pdp_test_complete = 1U;
+                return;
+            }
+            EC25_WaitAndService(1000U);
+        }
+    }
+
+    /* Configure context 1 for IPv4, Vi APN www, blank credentials, no auth. */
+    ec25_qicsgp_result =
+        EC25_SendCommand(EC25_PDP_CONFIG_COMMAND, EC25_AT_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_qicsgp_response, sizeof(ec25_qicsgp_response));
+    if (ec25_qicsgp_result != EC25_CMD_OK)
+    {
+        ec25_pdp_test_complete = 1U;
+        return;
+    }
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    /* Read back the APN configuration and verify that the expected APN appears. */
+    ec25_qicsgp_query_result =
+        EC25_SendCommand("AT+QICSGP=1\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_qicsgp_query_response,
+                          sizeof(ec25_qicsgp_query_response));
+    if ((ec25_qicsgp_query_result == EC25_CMD_OK) &&
+        (strstr(ec25_qicsgp_query_response, "\"" EC25_PDP_APN "\"") != NULL))
+    {
+        ec25_apn_configured = 1U;
+    }
+    else
+    {
+        ec25_pdp_test_complete = 1U;
+        return;
+    }
+
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    /* PDP activation can take up to 150 seconds according to Quectel. */
+    start_tick = HAL_GetTick();
+    ec25_qiact_result =
+        EC25_SendCommand("AT+QIACT=1\r\n", EC25_PDP_ACTIVATE_TIMEOUT_MS);
+    ec25_pdp_elapsed_ms = (uint32_t)(HAL_GetTick() - start_tick);
+    EC25_CopyLastResponse(ec25_qiact_response, sizeof(ec25_qiact_response));
+    if (ec25_qiact_result != EC25_CMD_OK)
+    {
+        ec25_pdp_test_complete = 1U;
+        return;
+    }
+
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    /* Verify active state and allocated IP address. */
+    ec25_qiact_query_result =
+        EC25_SendCommand("AT+QIACT?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_qiact_query_response,
+                          sizeof(ec25_qiact_query_response));
+    if (ec25_qiact_query_result == EC25_CMD_OK)
+    {
+        context_state = 0U;
+        context_type = 0U;
+        if (EC25_ParseQIACTContext(ec25_qiact_query_response,
+                                   EC25_PDP_CONTEXT_ID,
+                                   &context_state,
+                                   &context_type,
+                                   ec25_pdp_ip_address,
+                                   sizeof(ec25_pdp_ip_address)) != 0U)
+        {
+            ec25_pdp_context_state = context_state;
+            ec25_pdp_context_type = context_type;
+            ec25_pdp_context_active = (context_state == 1U) ? 1U : 0U;
+            ec25_ip_address_valid =
+                (ec25_pdp_context_active != 0U) ?
+                EC25_IsValidIPAddress(ec25_pdp_ip_address) : 0U;
+        }
+    }
+
+    ec25_pdp_test_passed =
+        ((ec25_apn_configured != 0U) &&
+         (ec25_qiact_result == EC25_CMD_OK) &&
+         (ec25_qiact_query_result == EC25_CMD_OK) &&
+         (ec25_pdp_context_active != 0U) &&
+         (ec25_ip_address_valid != 0U)) ? 1U : 0U;
+
+    if (ec25_pdp_test_passed != 0U)
+    {
+        HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_SET);
+    }
+
+    ec25_pdp_test_complete = 1U;
+}
+
+/* Clear the rolling URC capture before an asynchronous DNS lookup. */
+static void EC25_ClearUrcCapture(void)
+{
+    uint32_t primask;
+
+    /* Drain bytes already received before starting a new asynchronous test. */
+    EC25_ServiceIdleRx();
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    ec25_urc_capture_length = 0U;
+    ec25_urc_capture[0] = '\0';
+    __set_PRIMASK(primask);
+
+    ec25_dns_urc_response[0] = '\0';
+    ec25_dns_resolved_ip[0] = '\0';
+    ec25_dns_urc_seen = 0U;
+    ec25_dns_urc_tag = 0U;
+    ec25_dns_ip_valid = 0U;
+}
+
+/* Parse IP-address URCs from the EC25 DNS result stream.
+   EC25 firmware builds may use either spelling in the URC type:
+   +QIURC: "dnsgip",<err>,<IP_count>,<DNS_ttl>
+   +QIURC: "dnsgip",<hostIPaddr>
+   Some related firmware/document revisions use "dnsqip" instead.
+   Accept both so the parser follows the actual modem response. */
+static uint8_t EC25_ParseDnsIPv4(const char *response, char *ip, uint16_t ip_size)
+{
+    const char *p;
+    const char *dnsgip;
+    const char *dnsqip;
+    const char *start;
+    uint16_t length;
+
+    if ((response == NULL) || (ip == NULL) || (ip_size == 0U))
+    {
+        return 0U;
+    }
+
+    ip[0] = '\0';
+    p = response;
+
+    while (1)
+    {
+        dnsgip = strstr(p, "+QIURC: \"dnsgip\",");
+        dnsqip = strstr(p, "+QIURC: \"dnsqip\",");
+
+        if ((dnsgip == NULL) && (dnsqip == NULL))
+        {
+            break;
+        }
+
+        if ((dnsgip != NULL) &&
+            ((dnsqip == NULL) || (dnsgip < dnsqip)))
+        {
+            p = dnsgip + strlen("+QIURC: \"dnsgip\",");
+            ec25_dns_urc_tag = 1U;
+        }
+        else
+        {
+            p = dnsqip + strlen("+QIURC: \"dnsqip\",");
+            ec25_dns_urc_tag = 2U;
+        }
+
+        while ((*p == ' ') || (*p == '\t') || (*p == '\"'))
+        {
+            p++;
+        }
+
+        start = p;
+        while (((*p >= '0') && (*p <= '9')) || (*p == '.'))
+        {
+            p++;
+        }
+        length = (uint16_t)(p - start);
+
+        /* The summary URC starts with an error number (e.g. 0), which is not
+           an IPv4 address. Continue until an actual address is found. */
+        if ((length > 6U) && (length < ip_size))
+        {
+            (void)memcpy(ip, start, length);
+            ip[length] = '\0';
+            if (EC25_IsValidIPAddress(ip) != 0U)
+            {
+                return 1U;
+            }
+            ip[0] = '\0';
+        }
+    }
+
+    return 0U;
+}
+
+/* Wait for the asynchronous DNS URC. AT+QIDNSGIP first returns OK; the
+   resolved addresses arrive later as +QIURC records. */
+static uint8_t EC25_WaitForDnsResult(uint32_t timeout_ms)
+{
+    uint32_t start_tick;
+    uint16_t copy_length;
+    uint8_t has_dnsgip;
+    uint8_t has_dnsqip;
+
+    start_tick = HAL_GetTick();
+    while ((uint32_t)(HAL_GetTick() - start_tick) < timeout_ms)
+    {
+        EC25_ServiceUartReceiver();
+        EC25_ServiceIdleRx();
+
+        copy_length = (uint16_t)strlen(ec25_urc_capture);
+        if (copy_length >= sizeof(ec25_dns_urc_response))
+        {
+            copy_length = (uint16_t)(sizeof(ec25_dns_urc_response) - 1U);
+        }
+        (void)memcpy(ec25_dns_urc_response, ec25_urc_capture, copy_length);
+        ec25_dns_urc_response[copy_length] = '\0';
+
+        has_dnsgip = (strstr(ec25_dns_urc_response,
+                             "+QIURC: \"dnsgip\",") != NULL) ? 1U : 0U;
+        has_dnsqip = (strstr(ec25_dns_urc_response,
+                             "+QIURC: \"dnsqip\",") != NULL) ? 1U : 0U;
+
+        if ((has_dnsgip != 0U) || (has_dnsqip != 0U))
+        {
+            ec25_dns_urc_seen = 1U;
+            ec25_dns_urc_tag = (has_dnsgip != 0U) ? 1U : 2U;
+
+            if (EC25_ParseDnsIPv4(ec25_dns_urc_response,
+                                  ec25_dns_resolved_ip,
+                                  sizeof(ec25_dns_resolved_ip)) != 0U)
+            {
+                ec25_dns_ip_valid = 1U;
+                ec25_dns_elapsed_ms = (uint32_t)(HAL_GetTick() - start_tick);
+                return 1U;
+            }
+        }
+
+        HAL_Delay(10U);
+    }
+
+    ec25_dns_elapsed_ms = (uint32_t)(HAL_GetTick() - start_tick);
+    return 0U;
+}
+
+/* Standalone DNS test. Requires the already-working LTE registration and
+   active PDP context. It does not deactivate PDP, open TCP, or start MQTT. */
+static void EC25_RunDnsTest(void)
+{
+    ec25_dns_test_started = 1U;
+    ec25_dns_test_complete = 0U;
+    ec25_dns_prerequisites_passed = 0U;
+    ec25_dns_config_query_result = EC25_CMD_NOT_RUN;
+    ec25_dns_query_command_result = EC25_CMD_NOT_RUN;
+    ec25_dns_test_passed = 0U;
+    ec25_dns_elapsed_ms = 0U;
+    ec25_dns_config_response[0] = '\0';
+    ec25_dns_query_response[0] = '\0';
+    EC25_ClearUrcCapture();
+    HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_RESET);
+
+    if ((ec25_lte_registered == 0U) ||
+        (ec25_sim_cpin_ready == 0U) ||
+        (ec25_pdp_context_active == 0U) ||
+        (ec25_ip_address_valid == 0U))
+    {
+        ec25_dns_test_complete = 1U;
+        return;
+    }
+    ec25_dns_prerequisites_passed = 1U;
+
+    /* Read the DNS servers currently associated with PDP context 1.
+       We intentionally do not overwrite operator-provided DNS values. */
+    ec25_dns_config_query_result =
+        EC25_SendCommand("AT+QIDNSCFG=1\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_dns_config_response,
+                          sizeof(ec25_dns_config_response));
+    if (ec25_dns_config_query_result != EC25_CMD_OK)
+    {
+        ec25_dns_test_complete = 1U;
+        return;
+    }
+
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+    EC25_ClearUrcCapture();
+
+    /* DNS lookup uses the active PDP context. The command returns OK first;
+       the actual resolved address is delivered later through a URC. */
+    ec25_dns_query_command_result =
+        EC25_SendCommand("AT+QIDNSGIP=1,\"" EC25_DNS_TEST_HOSTNAME "\"\r\n",
+                         EC25_AT_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_dns_query_response,
+                          sizeof(ec25_dns_query_response));
+    if (ec25_dns_query_command_result != EC25_CMD_OK)
+    {
+        ec25_dns_test_complete = 1U;
+        return;
+    }
+
+    if (EC25_WaitForDnsResult(EC25_DNS_QUERY_TIMEOUT_MS) != 0U)
+    {
+        ec25_dns_test_passed = 1U;
+        HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_SET);
+    }
+
+    ec25_dns_test_complete = 1U;
+}
+
+/* Clear only the rolling URC text. Keep the successful DNS flags and address
+   intact so they remain visible in Keil Watch after the TCP test. */
+static void EC25_ClearUrcTextOnly(void)
+{
+    uint32_t primask;
+
+    EC25_ServiceIdleRx();
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    ec25_urc_capture_length = 0U;
+    ec25_urc_capture[0] = '\0';
+    __set_PRIMASK(primask);
+
+    ec25_tcp_urc_response[0] = '\0';
+}
+
+/* Parse an unsigned decimal field and advance the supplied cursor. */
+static uint8_t EC25_ParseUnsignedField(const char **cursor, uint32_t *value)
+{
+    const char *p;
+    uint32_t parsed;
+    uint8_t digits;
+
+    if ((cursor == NULL) || (*cursor == NULL) || (value == NULL))
+    {
+        return 0U;
+    }
+
+    p = *cursor;
+    while ((*p == ' ') || (*p == '\t'))
+    {
+        p++;
+    }
+
+    parsed = 0U;
+    digits = 0U;
+    while ((*p >= '0') && (*p <= '9'))
+    {
+        parsed = (parsed * 10U) + (uint32_t)(*p - '0');
+        if (parsed > 65535U)
+        {
+            return 0U;
+        }
+        p++;
+        digits = 1U;
+    }
+
+    if (digits == 0U)
+    {
+        return 0U;
+    }
+
+    *cursor = p;
+    *value = parsed;
+    return 1U;
+}
+
+/* Extract the asynchronous +QIOPEN: <connectID>,<err> result. */
+static uint8_t EC25_ParseTcpOpenResult(const char *response, uint16_t *error_code)
+{
+    const char *p;
+    uint32_t connect_id;
+    uint32_t parsed_error;
+
+    if ((response == NULL) || (error_code == NULL))
+    {
+        return 0U;
+    }
+
+    p = strstr(response, "+QIOPEN: ");
+    if (p == NULL)
+    {
+        return 0U;
+    }
+    p += strlen("+QIOPEN: ");
+
+    if (EC25_ParseUnsignedField(&p, &connect_id) == 0U)
+    {
+        return 0U;
+    }
+    if (*p != ',')
+    {
+        return 0U;
+    }
+    p++;
+
+    if (EC25_ParseUnsignedField(&p, &parsed_error) == 0U)
+    {
+        return 0U;
+    }
+    if (connect_id != EC25_TCP_CONNECT_ID)
+    {
+        return 0U;
+    }
+
+    *error_code = (uint16_t)parsed_error;
+    return 1U;
+}
+
+/* Wait up to Quectel's documented 150 s for +QIOPEN:<connectID>,<err>. */
+static uint8_t EC25_WaitForTcpOpenResult(uint32_t timeout_ms)
+{
+    uint32_t start_tick;
+    uint16_t copy_length;
+    uint16_t parsed_error;
+
+    start_tick = HAL_GetTick();
+    while ((uint32_t)(HAL_GetTick() - start_tick) < timeout_ms)
+    {
+        EC25_ServiceUartReceiver();
+        EC25_ServiceIdleRx();
+
+        copy_length = ec25_urc_capture_length;
+        if (copy_length >= sizeof(ec25_tcp_urc_response))
+        {
+            copy_length = (uint16_t)(sizeof(ec25_tcp_urc_response) - 1U);
+        }
+        (void)memcpy(ec25_tcp_urc_response, ec25_urc_capture, copy_length);
+        ec25_tcp_urc_response[copy_length] = '\0';
+
+        if (EC25_ParseTcpOpenResult(ec25_tcp_urc_response,
+                                    &parsed_error) != 0U)
+        {
+            ec25_tcp_open_urc_seen = 1U;
+            ec25_tcp_open_error_code = parsed_error;
+            ec25_tcp_open_elapsed_ms =
+                (uint32_t)(HAL_GetTick() - start_tick);
+            return (parsed_error == 0U) ? 1U : 0U;
+        }
+
+        HAL_Delay(10U);
+    }
+
+    ec25_tcp_open_elapsed_ms = (uint32_t)(HAL_GetTick() - start_tick);
+    return 0U;
+}
+
+/* Parse QISTATE fields and require connectID 0, TCP, remote port 1883,
+   socket_state 2 (Connected), and PDP context 1. */
+static uint8_t EC25_ParseTcpStateConnected(const char *response)
+{
+    const char *p;
+    const char *quote_end;
+    uint32_t remote_port;
+    uint32_t local_port;
+    uint32_t socket_state;
+    uint32_t context_id;
+
+    if (response == NULL)
+    {
+        return 0U;
+    }
+
+    p = strstr(response, "+QISTATE: 0,\"TCP\",\"");
+    if (p == NULL)
+    {
+        return 0U;
+    }
+    p += strlen("+QISTATE: 0,\"TCP\",");
+
+    /* Skip the quoted remote IP address. */
+    if (*p != '"')
+    {
+        return 0U;
+    }
+    p++;
+    quote_end = strchr(p, '"');
+    if (quote_end == NULL)
+    {
+        return 0U;
+    }
+    p = quote_end + 1;
+    if (*p != ',')
+    {
+        return 0U;
+    }
+    p++;
+
+    if ((EC25_ParseUnsignedField(&p, &remote_port) == 0U) || (*p != ','))
+    {
+        return 0U;
+    }
+    p++;
+    if ((EC25_ParseUnsignedField(&p, &local_port) == 0U) || (*p != ','))
+    {
+        return 0U;
+    }
+    p++;
+    if ((EC25_ParseUnsignedField(&p, &socket_state) == 0U) || (*p != ','))
+    {
+        return 0U;
+    }
+    p++;
+    if (EC25_ParseUnsignedField(&p, &context_id) == 0U)
+    {
+        return 0U;
+    }
+
+    (void)local_port; /* Local port is assigned by the modem in this test. */
+    return ((remote_port == EC25_TCP_TEST_REMOTE_PORT) &&
+            (socket_state == 2U) &&
+            (context_id == EC25_PDP_CONTEXT_ID)) ? 1U : 0U;
+}
+
+/* Open one TCP client socket to the public EMQX MQTT TCP listener. This test
+   deliberately does not send raw payload bytes to the MQTT protocol port. */
+static void EC25_RunTcpTest(void)
+{
+    uint8_t tcp_urc_result;
+
+    ec25_tcp_test_started = 1U;
+    ec25_tcp_test_complete = 0U;
+    ec25_tcp_prerequisites_passed = 0U;
+    ec25_tcp_qioopen_command_result = EC25_CMD_NOT_RUN;
+    ec25_tcp_open_urc_seen = 0U;
+    ec25_tcp_open_error_code = 0xFFFFU;
+    ec25_tcp_open_passed = 0U;
+    ec25_tcp_qistate_result = EC25_CMD_NOT_RUN;
+    ec25_tcp_socket_connected = 0U;
+    ec25_tcp_qiclose_result = EC25_CMD_NOT_RUN;
+    ec25_tcp_test_passed = 0U;
+    ec25_tcp_open_elapsed_ms = 0U;
+    ec25_tcp_open_response[0] = '\0';
+    ec25_tcp_state_response[0] = '\0';
+    ec25_tcp_close_response[0] = '\0';
+    ec25_tcp_urc_response[0] = '\0';
+
+    if ((ec25_lte_registered == 0U) ||
+        (ec25_sim_cpin_ready == 0U) ||
+        (ec25_pdp_context_active == 0U) ||
+        (ec25_ip_address_valid == 0U) ||
+        (ec25_dns_test_passed == 0U) ||
+        (ec25_dns_ip_valid == 0U))
+    {
+        ec25_tcp_test_complete = 1U;
+        return;
+    }
+    ec25_tcp_prerequisites_passed = 1U;
+
+    HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_RESET);
+    EC25_ClearUrcTextOnly();
+
+    /* Buffer mode (access_mode=0) keeps the AT command channel available. */
+    ec25_tcp_qioopen_command_result =
+        EC25_SendCommand("AT+QIOPEN=1,0,\"TCP\",\"" EC25_TCP_TEST_HOSTNAME
+                         "\",1883,0,0\r\n", EC25_AT_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_tcp_open_response,
+                           sizeof(ec25_tcp_open_response));
+
+    if (ec25_tcp_qioopen_command_result == EC25_CMD_OK)
+    {
+        tcp_urc_result = EC25_WaitForTcpOpenResult(
+                             EC25_TCP_OPEN_URC_TIMEOUT_MS);
+        ec25_tcp_open_passed = tcp_urc_result;
+    }
+
+    /* Query state only after a successful asynchronous open result. */
+    if (ec25_tcp_open_passed != 0U)
+    {
+        ec25_tcp_qistate_result =
+            EC25_SendCommand("AT+QISTATE=1,0\r\n",
+                             EC25_DIAGNOSTIC_TIMEOUT_MS);
+        EC25_CopyLastResponse(ec25_tcp_state_response,
+                              sizeof(ec25_tcp_state_response));
+
+        if ((ec25_tcp_qistate_result == EC25_CMD_OK) &&
+            (EC25_ParseTcpStateConnected(ec25_tcp_state_response) != 0U))
+        {
+            ec25_tcp_socket_connected = 1U;
+        }
+    }
+
+    /* Always attempt cleanup. If QIOPEN did not create a socket, QICLOSE may
+       return ERROR; the open/state result remains available for diagnosis. */
+    ec25_tcp_qiclose_result =
+        EC25_SendCommand("AT+QICLOSE=0\r\n",
+                         EC25_TCP_CLOSE_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_tcp_close_response,
+                          sizeof(ec25_tcp_close_response));
+
+    ec25_tcp_test_passed =
+        ((ec25_tcp_open_passed != 0U) &&
+         (ec25_tcp_socket_connected != 0U) &&
+         (ec25_tcp_qiclose_result == EC25_CMD_OK)) ? 1U : 0U;
+
+    if (ec25_tcp_test_passed != 0U)
+    {
+        HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_SET);
+    }
+
+    ec25_tcp_test_complete = 1U;
+}
+
+/* Query the modem's MQTT AT-command set without changing its configuration.
+   Quectel recommends testing commands such as AT+QMTOPEN=? on EC25 firmware
+   because command availability can differ between firmware revisions. */
+static void EC25_RunMqttSupportTest(void)
+{
+    ec25_mqtt_support_test_started = 1U;
+    ec25_mqtt_support_test_complete = 0U;
+    ec25_mqtt_support_prerequisites_passed = 0U;
+    ec25_mqtt_qgmr_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtcfg_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtopen_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtconn_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtsub_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtpub_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtpubex_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtdisc_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_qmtclose_test_result = EC25_CMD_NOT_RUN;
+    ec25_mqtt_core_commands_supported = 0U;
+    ec25_mqtt_publish_command_supported = 0U;
+
+    ec25_mqtt_firmware_revision[0] = '\0';
+    ec25_mqtt_qmtcfg_response[0] = '\0';
+    ec25_mqtt_qmtopen_response[0] = '\0';
+    ec25_mqtt_qmtconn_response[0] = '\0';
+    ec25_mqtt_qmtsub_response[0] = '\0';
+    ec25_mqtt_qmtpub_response[0] = '\0';
+    ec25_mqtt_qmtpubex_response[0] = '\0';
+    ec25_mqtt_qmtdisc_response[0] = '\0';
+    ec25_mqtt_qmtclose_response[0] = '\0';
+
+    if ((ec25_lte_registered == 0U) ||
+        (ec25_sim_cpin_ready == 0U) ||
+        (ec25_pdp_context_active == 0U) ||
+        (ec25_ip_address_valid == 0U) ||
+        (ec25_tcp_test_passed == 0U))
+    {
+        ec25_mqtt_support_test_complete = 1U;
+        return;
+    }
+    ec25_mqtt_support_prerequisites_passed = 1U;
+
+    HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_RESET);
+
+    /* Read the exact modem firmware revision before checking MQTT support. */
+    ec25_mqtt_qgmr_result =
+        EC25_SendCommand("AT+QGMR\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_firmware_revision,
+                          sizeof(ec25_mqtt_firmware_revision));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    /* Test commands are read-only capability queries. A successful final OK
+       means the command exists; the response buffer records supported ranges. */
+    ec25_mqtt_qmtcfg_test_result =
+        EC25_SendCommand("AT+QMTCFG=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtcfg_response,
+                          sizeof(ec25_mqtt_qmtcfg_response));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    ec25_mqtt_qmtopen_test_result =
+        EC25_SendCommand("AT+QMTOPEN=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtopen_response,
+                          sizeof(ec25_mqtt_qmtopen_response));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    ec25_mqtt_qmtconn_test_result =
+        EC25_SendCommand("AT+QMTCONN=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtconn_response,
+                          sizeof(ec25_mqtt_qmtconn_response));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    ec25_mqtt_qmtsub_test_result =
+        EC25_SendCommand("AT+QMTSUB=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtsub_response,
+                          sizeof(ec25_mqtt_qmtsub_response));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    /* Some firmware supports command-mode publish, data-mode publish, or both. */
+    ec25_mqtt_qmtpub_test_result =
+        EC25_SendCommand("AT+QMTPUB=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtpub_response,
+                          sizeof(ec25_mqtt_qmtpub_response));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    ec25_mqtt_qmtpubex_test_result =
+        EC25_SendCommand("AT+QMTPUBEX=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtpubex_response,
+                          sizeof(ec25_mqtt_qmtpubex_response));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    ec25_mqtt_qmtdisc_test_result =
+        EC25_SendCommand("AT+QMTDISC=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtdisc_response,
+                          sizeof(ec25_mqtt_qmtdisc_response));
+    HAL_Delay(EC25_INTER_COMMAND_DELAY_MS);
+
+    ec25_mqtt_qmtclose_test_result =
+        EC25_SendCommand("AT+QMTCLOSE=?\r\n", EC25_DIAGNOSTIC_TIMEOUT_MS);
+    EC25_CopyLastResponse(ec25_mqtt_qmtclose_response,
+                          sizeof(ec25_mqtt_qmtclose_response));
+
+    ec25_mqtt_core_commands_supported =
+        ((ec25_mqtt_qmtcfg_test_result == EC25_CMD_OK) &&
+         (ec25_mqtt_qmtopen_test_result == EC25_CMD_OK) &&
+         (ec25_mqtt_qmtconn_test_result == EC25_CMD_OK) &&
+         (ec25_mqtt_qmtsub_test_result == EC25_CMD_OK) &&
+         (ec25_mqtt_qmtdisc_test_result == EC25_CMD_OK) &&
+         (ec25_mqtt_qmtclose_test_result == EC25_CMD_OK)) ? 1U : 0U;
+
+    ec25_mqtt_publish_command_supported =
+        ((ec25_mqtt_qmtpub_test_result == EC25_CMD_OK) ||
+         (ec25_mqtt_qmtpubex_test_result == EC25_CMD_OK)) ? 1U : 0U;
+
+    if ((ec25_mqtt_core_commands_supported != 0U) &&
+        (ec25_mqtt_publish_command_supported != 0U))
+    {
+        HAL_GPIO_WritePin(EC25_USER_LED_PORT, EC25_USER_LED_PIN, GPIO_PIN_SET);
+    }
+
+    ec25_mqtt_support_test_complete = 1U;
+}
+
 static void EC25_RunLTERegistrationTest(void)
 {
     uint32_t registration_start_tick;
@@ -774,6 +1830,10 @@ int main(void)
     EC25_ClearRxRing();
 
     EC25_RunLTERegistrationTest();
+    EC25_RunPDPContextTest();
+    EC25_RunDnsTest();
+    EC25_RunTcpTest();
+    EC25_RunMqttSupportTest();
 
     while (1)
     {
@@ -786,6 +1846,35 @@ int main(void)
         {
             ec25_run_registration_request = 0U;
             EC25_RunLTERegistrationTest();
+            EC25_RunPDPContextTest();
+        }
+
+        /* Repeat only APN/PDP/IP test without restarting or re-registering. */
+        if (ec25_run_pdp_request != 0U)
+        {
+            ec25_run_pdp_request = 0U;
+            EC25_RunPDPContextTest();
+        }
+
+        /* Set to 1 in Keil Watch to repeat DNS lookup on active PDP context. */
+        if (ec25_run_dns_request != 0U)
+        {
+            ec25_run_dns_request = 0U;
+            EC25_RunDnsTest();
+        }
+
+        /* Repeat TCP socket open/state/close test using the active PDP/DNS. */
+        if (ec25_run_tcp_request != 0U)
+        {
+            ec25_run_tcp_request = 0U;
+            EC25_RunTcpTest();
+        }
+
+        /* Recheck MQTT AT-command support on the current modem session. */
+        if (ec25_run_mqtt_support_request != 0U)
+        {
+            ec25_run_mqtt_support_request = 0U;
+            EC25_RunMqttSupportTest();
         }
 
         HAL_Delay(10U);
