@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#10151d" />
+  <title>Mower Remote Control</title>
+  <style>
+    :root {
+      --bg: #0b1017;
+      --panel: #141c27;
+      --panel2: #101824;
+      --line: #263345;
+      --text: #eef4fb;
+      --muted: #8fa1b6;
+      --green: #35d49a;
+      --red: #ff6577;
+      --amber: #f4bd57;
+      --blue: #67a8ff;
+      --shadow: 0 18px 44px rgba(0,0,0,.23);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; color: var(--text);
+      background: radial-gradient(circle at 15% 0%, #172638 0, transparent 35%), var(--bg);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+    }
+    .wrap { width: min(1180px, calc(100% - 32px)); margin: 28px auto 48px; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:24px; }
+    .brand { display:flex; align-items:center; gap:14px; }
+    .logo { width:44px; height:44px; border-radius:13px; display:grid; place-items:center; background:linear-gradient(135deg,#1a9e79,#287bd6); font-size:22px; box-shadow:var(--shadow); }
+    h1 { margin:0; font-size: clamp(22px, 3vw, 31px); letter-spacing:-.04em; }
+    .sub { color:var(--muted); font-size:13px; margin-top:3px; }
+    .status { display:flex; align-items:center; gap:9px; border:1px solid var(--line); background:rgba(20,28,39,.82); padding:10px 14px; border-radius:999px; color:var(--muted); font-size:13px; }
+    .dot { width:8px;height:8px;border-radius:50%;background:#718096; box-shadow:0 0 0 4px rgba(113,128,150,.12); }
+    .dot.online { background:var(--green); box-shadow:0 0 0 4px rgba(53,212,154,.12); }
+    .dot.warn { background:var(--amber); }
+    .grid { display:grid; grid-template-columns: minmax(300px, .92fr) minmax(420px, 1.45fr); gap:18px; align-items:start; }
+    .stack { display:grid; gap:18px; }
+    .card { background:linear-gradient(180deg,rgba(21,30,42,.97),rgba(17,25,36,.97)); border:1px solid var(--line); border-radius:19px; padding:20px; box-shadow:var(--shadow); }
+    .card h2 { margin:0 0 16px; font-size:15px; letter-spacing:.01em; }
+    .card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
+    .card-head h2 { margin:0; }
+    .eyebrow { color:var(--muted); text-transform:uppercase; letter-spacing:.12em; font-size:10px; font-weight:700; }
+    label { display:block; font-size:12px; color:var(--muted); margin:0 0 7px; }
+    input[type=text], input[type=password], input[type=url] {
+      width:100%; border:1px solid #34445a; border-radius:10px; padding:11px 12px; color:var(--text);
+      background:#0c131d; outline:none; font:inherit; font-size:13px;
+    }
+    input:focus { border-color:var(--blue); box-shadow:0 0 0 3px rgba(103,168,255,.12); }
+    .fields { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    .field { min-width:0; }
+    .field.full { grid-column:1/-1; }
+    .actions { display:flex; gap:9px; flex-wrap:wrap; margin-top:15px; }
+    button { cursor:pointer; border:0; border-radius:10px; padding:11px 15px; color:#06131a; background:var(--green); font-weight:750; font-size:13px; transition:transform .12s,filter .12s; }
+    button:hover { filter:brightness(1.06); transform:translateY(-1px); }
+    button:disabled { opacity:.38; cursor:not-allowed; transform:none; }
+    button.secondary { color:var(--text); background:#253347; border:1px solid #36485e; }
+    button.danger { color:white; background:#b83e54; }
+    .hint { color:var(--muted); font-size:11px; line-height:1.55; margin:13px 0 0; }
+    .inline-status { display:flex; justify-content:space-between; gap:10px; margin-top:13px; font-size:12px; color:var(--muted); }
+    .pill { border:1px solid var(--line); background:#0e1621; border-radius:999px; padding:5px 9px; font-size:11px; color:var(--muted); white-space:nowrap; }
+    .pill.good { color:var(--green); border-color:rgba(53,212,154,.35); }
+    .pill.bad { color:var(--red); border-color:rgba(255,101,119,.35); }
+    .speed-card { position:relative; overflow:hidden; }
+    .speed-card:after { content:""; position:absolute; width:230px;height:230px;right:-110px;top:-110px;border-radius:50%;background:rgba(56,141,202,.09);pointer-events:none; }
+    .speed-readout { display:flex; align-items:baseline; gap:10px; margin:10px 0 2px; }
+    .speed-value { font-size: clamp(54px, 8vw, 82px); line-height:1; font-weight:780; letter-spacing:-.075em; font-variant-numeric:tabular-nums; }
+    .speed-unit { color:var(--muted); font-size:14px; }
+    .rpm { color:var(--muted); font-size:12px; margin-bottom:20px; }
+    input[type=range] { width:100%; accent-color:var(--green); cursor:pointer; margin:12px 0 3px; }
+    .range-labels { display:flex; justify-content:space-between; color:var(--muted); font-size:11px; }
+    .direction { display:inline-flex; align-items:center; gap:7px; border:1px solid var(--line); background:#0d1520; padding:7px 10px; border-radius:9px; font-size:12px; color:var(--muted); margin-top:13px; }
+    .direction.forward { color:var(--green); border-color:rgba(53,212,154,.3); }
+    .direction.reverse { color:var(--amber); border-color:rgba(244,189,87,.3); }
+    .metric-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:11px; }
+    .metric { padding:14px; min-width:0; border-radius:13px; background:#0d1520; border:1px solid #243244; }
+    .metric .name { color:var(--muted); font-size:11px; margin-bottom:8px; }
+    .metric .value { font-weight:730; font-size:clamp(18px,2.5vw,25px); letter-spacing:-.04em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .metric .unit { color:var(--muted); font-size:10px; margin-left:4px; font-weight:500; }
+    .metric .detail { color:var(--muted); font-size:10px; margin-top:7px; min-height:14px; }
+    .telemetry-foot { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; color:var(--muted); font-size:11px; margin-top:15px; }
+    .raw { color:#b8c8d9; background:#0a111a; border:1px solid #243244; border-radius:11px; padding:12px; margin:14px 0 0; min-height:50px; max-height:160px; overflow:auto; font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .log { display:grid; gap:7px; max-height:150px; overflow:auto; }
+    .log-row { display:flex; gap:9px; font:11px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--muted); }
+    .log-row .time { color:#63748a; min-width:64px; }
+    .warning { border:1px solid rgba(244,189,87,.35); background:rgba(244,189,87,.07); color:#e8cc94; border-radius:12px; padding:12px 14px; font-size:11px; line-height:1.55; margin-top:18px; }
+    footer { color:#64758a; font-size:11px; text-align:center; margin:20px 0 0; }
+    @media(max-width:850px) { .grid { grid-template-columns:1fr; } .metric-grid { grid-template-columns:repeat(2,1fr); } }
+    @media(max-width:520px) { .wrap { width:calc(100% - 20px); margin-top:16px; } header { align-items:flex-start; flex-direction:column; } .fields { grid-template-columns:1fr; } .field.full { grid-column:auto; } .card { padding:16px; } .metric-grid { gap:8px; } .metric { padding:11px; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">⌁</div>
+        <div>
+          <h1>Mower Remote Control</h1>
+          <div class="sub">STM32F446 · Quectel EC25-E · ODrive Pro</div>
+        </div>
+      </div>
+      <div class="status"><span class="dot" id="connectionDot"></span><span id="connectionText">Broker disconnected</span></div>
+    </header>
+
+    <div class="grid">
+      <div class="stack">
+        <section class="card">
+          <div class="card-head"><h2>Broker connection</h2><span class="pill" id="subStatus">Not subscribed</span></div>
+          <div class="fields">
+            <div class="field full">
+              <label for="brokerUrl">MQTT over WebSocket URL (WSS)</label>
+              <input id="brokerUrl" type="url" placeholder="wss://YOUR_BROKER_HOST:8084/mqtt" autocomplete="url" />
+            </div>
+            <div class="field full">
+              <label for="clientId">Web client ID (must be unique)</label>
+              <input id="clientId" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="username">Username</label>
+              <input id="username" type="text" autocomplete="username" placeholder="Broker username" />
+            </div>
+            <div class="field">
+              <label for="password">Password / short-lived token</label>
+              <input id="password" type="password" autocomplete="current-password" placeholder="Broker password" />
+            </div>
+            <div class="field full">
+              <label for="commandTopic">Command topic (web publishes)</label>
+              <input id="commandTopic" type="text" value="ec25-test/stm32f446/7A3C91/duplex" />
+            </div>
+            <div class="field full">
+              <label for="telemetryTopic">Telemetry topic (web subscribes)</label>
+              <input id="telemetryTopic" type="text" value="ec25-test/stm32f446/7A3C91/telemetry" />
+            </div>
+          </div>
+          <div class="actions">
+            <button id="connectBtn">Connect</button>
+            <button id="disconnectBtn" class="secondary" disabled>Disconnect</button>
+          </div>
+          <div class="inline-status"><span id="transportText">Transport: secure WebSocket required</span><span id="clientLabel">Client: —</span></div>
+          <p class="hint">The browser uses WSS (normally port 8084 on EMQX, path <code>/mqtt</code>). The EC25 connects separately using MQTT TCP/TLS. The broker must enable both listeners.</p>
+        </section>
+
+        <section class="card speed-card">
+          <div class="card-head"><h2>Motor speed command</h2><span class="pill" id="commandState">STOP</span></div>
+          <div class="eyebrow">Requested velocity · ODrive node 1</div>
+          <div class="speed-readout"><div class="speed-value" id="speedValue">0</div><div class="speed-unit">RPS</div></div>
+          <div class="rpm" id="rpmValue">0 RPM · stop</div>
+          <input id="speedSlider" type="range" min="-25" max="25" step="1" value="0" />
+          <div class="range-labels"><span>−25 reverse</span><span>0 stop</span><span>+25 forward</span></div>
+          <div><span class="direction" id="directionBadge">● STOP SELECTED</span></div>
+          <div class="actions">
+            <button id="stopBtn" class="danger" disabled>STOP</button>
+          </div>
+          <p class="hint">Live control: moving the slider publishes the selected integer RPS automatically (maximum 10 updates/second, with the final position sent on release). Positive RPS is forward; negative RPS is reverse. STOP publishes zero immediately. Commands use QoS 1 and retain=false.</p>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="card">
+          <div class="card-head"><h2>Live ODrive telemetry</h2><span class="pill" id="telemetryStatus">Waiting for data</span></div>
+          <div class="metric-grid">
+            <div class="metric"><div class="name">CAN node ID</div><div class="value" id="nodeId">—</div><div class="detail">ODrive node</div></div>
+            <div class="metric"><div class="name">Axis state</div><div class="value" id="axisState">—</div><div class="detail" id="axisStateDetail">Unknown</div></div>
+            <div class="metric"><div class="name">Encoder position</div><div class="value" id="encoder">—</div><div class="detail">Turns / revolutions</div></div>
+            <div class="metric"><div class="name">Measured velocity</div><div class="value" id="velocity">—</div><div class="detail">RPS</div></div>
+            <div class="metric"><div class="name">Commanded target</div><div class="value" id="target">—</div><div class="detail">RPS</div></div>
+            <div class="metric"><div class="name">ODrive error ID</div><div class="value" id="errorId">—</div><div class="detail" id="errorDetail">No data</div></div>
+            <div class="metric"><div class="name">ODrive heartbeat count</div><div class="value" id="heartbeatCount">—</div><div class="detail">Received CAN heartbeats</div></div>
+            <div class="metric"><div class="name">Heartbeat age</div><div class="value" id="heartbeatAge">—</div><div class="detail" id="heartbeatValidity">Milliseconds</div></div>
+            <div class="metric"><div class="name">MCU heartbeat</div><div class="value" id="mcuHeartbeat">—</div><div class="detail">Telemetry sequence</div></div>
+            <div class="metric"><div class="name">Telemetry interval</div><div class="value" id="telemetryInterval">—</div><div class="detail">Browser receive gap · ms</div></div>
+          </div>
+          <div class="telemetry-foot"><span id="lastUpdate">Last update: never</span><span id="dataAge">Data age: —</span></div>
+          <pre class="raw" id="rawTelemetry">No telemetry received yet.</pre>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Activity log</h2><span class="pill">Local browser</span></div>
+          <div class="log" id="activityLog"><div class="log-row"><span class="time">—</span><span>Page ready. Configure a WSS broker and connect.</span></div></div>
+        </section>
+      </div>
+    </div>
+
+    <div class="warning"><strong>Commissioning / safety:</strong> This page is an MQTT client, not an MQTT broker. A broker is still required between the webpage and EC25. Do not operate a mower from the shared public broker. Use a private authenticated broker with WSS for the browser, TLS MQTT for the EC25, topic ACLs, a physical emergency stop and a hardware enable interlock. The supplied STM32 source keeps nonzero remote speed commands disabled until those items are commissioned.</div>
+    <footer>The STM32 targets a 100 ms telemetry period (10 Hz); actual delivery may be slower because each EC25 publish waits for the modem transaction to finish. A stale/missing reading is not a safe indication that the motor is stopped.</footer>
+  </div>
+
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const clientId = `mower-web-${Math.random().toString(16).slice(2, 10)}-${Date.now().toString(16).slice(-6)}`;
+      $('clientId').value = clientId;
+      $('clientLabel').textContent = `Client: ${clientId.slice(0, 20)}…`;
+
+      let client = null;
+      let lastTelemetryAt = 0;
+      let lastMcuHeartbeat = null;
+
+      function log(message) {
+        const row = document.createElement('div');
+        row.className = 'log-row';
+        const time = document.createElement('span');
+        time.className = 'time';
+        time.textContent = new Date().toLocaleTimeString();
+        const msg = document.createElement('span');
+        msg.textContent = message;
+        row.append(time, msg);
+        $('activityLog').prepend(row);
+        while ($('activityLog').children.length > 30) $('activityLog').lastChild.remove();
+      }
+
+      function setConnection(online, text) {
+        $('connectionDot').className = online ? 'dot online' : 'dot';
+        $('connectionText').textContent = text;
+        $('connectBtn').disabled = online;
+        $('disconnectBtn').disabled = !online;
+        $('speedSlider').disabled = !online;
+        $('stopBtn').disabled = !online;
+      }
+
+      function updateSliderDisplay() {
+        const value = Number($('speedSlider').value);
+        $('speedValue').textContent = value > 0 ? `+${value}` : `${value}`;
+        $('rpmValue').textContent = `${value * 60} RPM · ${value > 0 ? 'forward' : value < 0 ? 'reverse' : 'stop'}`;
+        const badge = $('directionBadge');
+        badge.className = 'direction' + (value > 0 ? ' forward' : value < 0 ? ' reverse' : '');
+        badge.textContent = value > 0 ? '● FORWARD SELECTED' : value < 0 ? '● REVERSE SELECTED' : '● STOP SELECTED';
+        $('commandState').textContent = value > 0 ? 'FORWARD' : value < 0 ? 'REVERSE' : 'STOP';
+      }
+
+      function fmt(value, digits = 3) {
+        if (value === null || value === undefined || value === '') return '—';
+        const n = Number(value);
+        return Number.isFinite(n) ? n.toFixed(digits) : '—';
+      }
+
+      function axisLabel(state) {
+        const labels = {0:'UNDEFINED',1:'IDLE',2:'STARTUP_SEQUENCE',3:'FULL_CALIBRATION',4:'MOTOR_CALIBRATION',5:'SENSORLESS_CONTROL',6:'ENCODER_INDEX_SEARCH',7:'ENCODER_OFFSET_CALIBRATION',8:'CLOSED_LOOP_CONTROL',9:'LOCKIN_SPIN'};
+        return labels[Number(state)] || 'UNKNOWN / OTHER';
+      }
+
+      function updateTelemetry(data) {
+        $('nodeId').textContent = data.node_id ?? 1;
+        $('axisState').textContent = data.axis_state ?? '—';
+        $('axisStateDetail').textContent = data.axis_state === undefined ? 'Unknown' : axisLabel(data.axis_state);
+        $('encoder').textContent = data.encoder_valid ? fmt(data.encoder_estimate_turns) : '—';
+        $('velocity').textContent = data.velocity_valid ? fmt(data.velocity_rps) : '—';
+        $('target').textContent = fmt(data.commanded_target_rps);
+        $('errorId').textContent = data.odrive_error_id ?? '—';
+        $('errorDetail').textContent = Number(data.odrive_error_id) === 0 ? 'No reported ODrive error' : 'Check ODrive error';
+        $('heartbeatCount').textContent = data.odrive_heartbeat_count ?? '—';
+        const hbAge = data.odrive_heartbeat_age_ms;
+        $('heartbeatAge').textContent = hbAge === undefined ? '—' : (Number(hbAge) > 100000000 ? 'No data' : `${hbAge} ms`);
+        $('heartbeatValidity').textContent = data.odrive_heartbeat_valid ? 'Heartbeat received' : 'Heartbeat unavailable';
+        $('mcuHeartbeat').textContent = data.mcu_heartbeat ?? '—';
+        if (data.mcu_heartbeat !== undefined && data.mcu_heartbeat !== lastMcuHeartbeat) {
+          lastMcuHeartbeat = data.mcu_heartbeat;
+        }
+        const receivedAt = Date.now();
+        if (lastTelemetryAt !== 0) {
+          $('telemetryInterval').textContent = `${receivedAt - lastTelemetryAt}`;
+        }
+        lastTelemetryAt = receivedAt;
+        const stamp = new Date(receivedAt).toLocaleTimeString();
+        $('lastUpdate').textContent = `Last update: ${stamp}.${String(receivedAt % 1000).padStart(3, '0')}`;
+        $('dataAge').textContent = 'Data age: 0 ms';
+        $('telemetryStatus').textContent = 'Live telemetry';
+        $('telemetryStatus').className = 'pill good';
+        $('rawTelemetry').textContent = JSON.stringify(data, null, 2);
+      }
+
+      function connect() {
+        if (!window.mqtt) {
+          log('MQTT.js library did not load. Check Internet access or CDN availability.');
+          return;
+        }
+        const url = $('brokerUrl').value.trim();
+        const cmdTopic = $('commandTopic').value.trim();
+        const telTopic = $('telemetryTopic').value.trim();
+        if (!url.startsWith('wss://')) {
+          log('Use a secure WSS URL, for example wss://broker-host:8084/mqtt.');
+          return;
+        }
+        if (!cmdTopic || !telTopic) {
+          log('Both MQTT topics are required.');
+          return;
+        }
+        if (client) { try { client.end(true); } catch (_) {} client = null; }
+        const id = $('clientId').value.trim() || clientId;
+        setConnection(false, 'Connecting…');
+        $('transportText').textContent = 'Transport: WSS';
+        log(`Connecting to ${url}`);
+        client = window.mqtt.connect(url, {
+          clientId: id,
+          username: $('username').value,
+          password: $('password').value,
+          protocolVersion: 4,
+          clean: true,
+          keepalive: 60,
+          connectTimeout: 10000,
+          reconnectPeriod: 3000,
+          resubscribe: true
+        });
+        client.on('connect', () => {
+          lastPublishedSpeed = null;
+          setConnection(true, 'Broker connected');
+          log('Connected to MQTT broker. Subscribing to telemetry topic.');
+          client.subscribe(telTopic, {qos: 0}, (err) => {
+            if (err) {
+              $('subStatus').textContent = 'Subscribe failed';
+              $('subStatus').className = 'pill bad';
+              log(`Telemetry subscription failed: ${err.message}`);
+            } else {
+              $('subStatus').textContent = 'Telemetry subscribed';
+              $('subStatus').className = 'pill good';
+              log(`Subscribed: ${telTopic}`);
+            }
+          });
+        });
+        client.on('reconnect', () => { setConnection(false, 'Reconnecting…'); log('Broker reconnecting…'); });
+        client.on('offline', () => { lastPublishedSpeed = null; setConnection(false, 'Broker offline'); log('MQTT client offline.'); });
+        client.on('close', () => { lastPublishedSpeed = null; setConnection(false, 'Broker disconnected'); $('subStatus').textContent = 'Not subscribed'; $('subStatus').className = 'pill'; });
+        client.on('error', (err) => { log(`MQTT error: ${err.message}`); });
+        client.on('message', (topic, message) => {
+          if (topic !== telTopic) return;
+          const raw = message.toString();
+          try { updateTelemetry(JSON.parse(raw)); }
+          catch (_) { $('rawTelemetry').textContent = raw; $('telemetryStatus').textContent = 'Invalid JSON'; $('telemetryStatus').className = 'pill bad'; }
+        });
+      }
+
+      function disconnect() {
+        if (pendingSpeedTimer !== null) {
+          clearTimeout(pendingSpeedTimer);
+          pendingSpeedTimer = null;
+        }
+        if (client) { client.end(true); client = null; }
+        lastPublishedSpeed = null;
+        setConnection(false, 'Broker disconnected');
+        $('subStatus').textContent = 'Not subscribed';
+        $('subStatus').className = 'pill';
+        log('Disconnected by operator.');
+      }
+
+      let lastSpeedPublishAt = 0;
+      let pendingSpeedTimer = null;
+      let lastPublishedSpeed = null;
+      let lastCommandLogAt = 0;
+
+      function publishSpeed(value, force = false) {
+        if (!client || !client.connected) {
+          log('Not connected. Speed command was not sent.');
+          return;
+        }
+        const speed = Math.max(-25, Math.min(25, Math.round(Number(value))));
+        if (!force && speed === lastPublishedSpeed) return;
+        const topic = $('commandTopic').value.trim();
+        const payload = String(speed);
+        client.publish(topic, payload, {qos: 1, retain: false}, (err) => {
+          if (err) {
+            log(`Speed publish failed: ${err.message}`);
+          } else if ((Date.now() - lastCommandLogAt) >= 1000 || speed === 0) {
+            lastCommandLogAt = Date.now();
+            log(`Live speed command: ${payload} RPS`);
+          }
+        });
+        lastPublishedSpeed = speed;
+        lastSpeedPublishAt = Date.now();
+      }
+
+      function queueLiveSpeed(value, force = false) {
+        if (pendingSpeedTimer !== null) {
+          clearTimeout(pendingSpeedTimer);
+          pendingSpeedTimer = null;
+        }
+        const elapsed = Date.now() - lastSpeedPublishAt;
+        if (force || elapsed >= 100) {
+          publishSpeed(value, force);
+          return;
+        }
+        pendingSpeedTimer = setTimeout(() => {
+          pendingSpeedTimer = null;
+          publishSpeed($('speedSlider').value);
+        }, 100 - elapsed);
+      }
+
+      $('speedSlider').addEventListener('input', () => {
+        updateSliderDisplay();
+        queueLiveSpeed($('speedSlider').value);
+      });
+      $('speedSlider').addEventListener('change', () => {
+        /* Send the final knob position immediately when the operator releases it. */
+        queueLiveSpeed($('speedSlider').value, true);
+      });
+      $('stopBtn').addEventListener('click', () => {
+        if (pendingSpeedTimer !== null) {
+          clearTimeout(pendingSpeedTimer);
+          pendingSpeedTimer = null;
+        }
+        $('speedSlider').value = '0';
+        updateSliderDisplay();
+        publishSpeed(0, true);
+      });
+      $('connectBtn').addEventListener('click', connect);
+      $('disconnectBtn').addEventListener('click', disconnect);
+      updateSliderDisplay();
+      setConnection(false, 'Broker disconnected');
+
+      setInterval(() => {
+        if (lastTelemetryAt) {
+          const age = Date.now() - lastTelemetryAt;
+          $('dataAge').textContent = `Data age: ${age} ms`;
+          if (age > 1000) {
+            $('telemetryStatus').textContent = 'Telemetry stale';
+            $('telemetryStatus').className = 'pill bad';
+          }
+        }
+      }, 1000);
+    })();
+  </script>
+</body>
+</html>

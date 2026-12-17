@@ -36,4 +36,6 @@ main_mcu_v3\main.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_spi.h
 main_mcu_v3\main.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim.h
 main_mcu_v3\main.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim_ex.h
 main_mcu_v3\main.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
+main_mcu_v3\main.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdlib.h
 main_mcu_v3\main.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\string.h
+main_mcu_v3\main.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdio.h

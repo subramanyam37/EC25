@@ -129,10 +129,3 @@ void HAL_ResumeTick(void)
   * @brief Period elapsed callback in non-blocking mode.
   *        TIM1 is used as the HAL timebase.
   */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
-{
-    if (htim->Instance == TIM1)
-    {
-        HAL_IncTick();
-    }
-}

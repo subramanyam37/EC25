@@ -375,242 +375,407 @@
           <WinNumber>1</WinNumber>
           <ItemText>ec25_run_signal_test_request,0x0A</ItemText>
         </Ww>
+        <Ww>
+          <count>45</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_support_test_complete,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>46</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_support_prerequisites_passed,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>47</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_qgmr_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>48</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_qmtcfg_test_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>49</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_qmtopen_test_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>50</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_qmtconn_test_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>51</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_qmtsub_test_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>52</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_qmtpub_test_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>53</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_qmtpubex_test_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>54</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_core_commands_supported,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>55</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_publish_command_supported,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>56</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_run_mqtt_publish_request,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>57</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_publish_command_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>58</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_publish_urc_seen,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>59</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_publish_result_code,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>60</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_publish_test_passed,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>61</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_publish_command_response,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>62</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_publish_urc_response,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>63</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_run_mqtt_publish_request ,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>64</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_wait_active,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>65</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_wait_complete,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>66</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_urc_seen,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>67</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_test_passed ,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>68</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_connection_test_passed,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>69</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_session_connected,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>70</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_subscription_passed,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>71</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_subscribe_command_result,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>72</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_subscribe_urc_response,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>73</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_run_mqtt_receive_wait_request,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>74</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_wait_active,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>75</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_wait_complete,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>76</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_urc_seen,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>77</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_test_passed,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>78</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_receive_wait_elapsed_ms,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>79</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_mqtt_received_urc_response,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>80</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_uart_rx_byte_count,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>81</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_uart_rx_overflow_count,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>82</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_uart_error_count,0x0A</ItemText>
+        </Ww>
+        <Ww>
+          <count>83</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>ec25_urc_capture,0x0A</ItemText>
+        </Ww>
       </WatchWindow1>
       <WatchWindow2>
         <Ww>
           <count>0</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_power_on_complete,0x0A</ItemText>
+          <ItemText>ec25_mqtt_session_connected,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>1</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_uart_rx_active,0x0A</ItemText>
+          <ItemText>ec25_mqtt_subscription_passed,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>2</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_uart_rx_byte_count,0x0A</ItemText>
+          <ItemText>ec25_mqtt_rx_line_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>3</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_uart_rx_overflow_count,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_command_rx_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>4</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_at_result,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_command_last,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>5</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_ate0_result,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_command_reject_reason,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>6</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_ati_result,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_invalid_command_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>7</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_cgmr_result,0x0A</ItemText>
+          <ItemText>Axis_State[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>8</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_ipr_result,0x0A</ItemText>
+          <ItemText>ODrive_Error_ID[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>9</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_at_link_ready,0x0A</ItemText>
+          <ItemText>ODrive_HeartbeatCount[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>10</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_test_complete,0x0A</ItemText>
+          <ItemText>ODrive_LastHeartbeatTick[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>11</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_all_basic_tests_passed,0x0A</ItemText>
+          <ItemText>odrive_node1_remote_ready,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>12</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_last_command,0x10</ItemText>
+          <ItemText>Velocity_Estimate[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>13</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_last_response,0x0A</ItemText>
+          <ItemText>odrive_can2_last_tx_can_id,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>14</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_ati_response,0x0A</ItemText>
+          <ItemText>odrive_can2_last_tx_status,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>15</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_cgmr_response</ItemText>
+          <ItemText>odrive_can2_tx_ok_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>16</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_ipr_response,0x0A</ItemText>
+          <ItemText>odrive_can2_tx_error_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>17</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_csq_response,0x0A</ItemText>
+          <ItemText>odrive_can2_tx_mailbox_timeout_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>18</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_cpin_response,0x0A</ItemText>
+          <ItemText>odrive_node1_target_velocity_rps,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>19</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_power_on_complete,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_local_enable,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>20</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_power_stage,0x0A</ItemText>
+          <ItemText>ODrive_HeartbeatCount[EC25_MOTOR_NODE_ID],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>21</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_reset_cause_flags,0x0A</ItemText>
+          <ItemText>heartbeat_age</ItemText>
         </Ww>
         <Ww>
           <count>22</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_uart_rx_active,0x0A</ItemText>
+          <ItemText>EC25_MOTOR_SETPOINT_REFRESH_MS,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>23</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_uart_error_count,0x0A</ItemText>
+          <ItemText>EC25_MOTOR_REMOTE_START_ENABLE,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>24</count>
           <WinNumber>2</WinNumber>
-          <ItemText>uwTick,0x0A</ItemText>
+          <ItemText>odrive_node1_heartbeat_fresh,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>25</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_test_started,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_command_reject_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>26</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_test_complete,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_command_last,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>27</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_cpin_status,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_command_state,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>28</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_cpin_ready,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_command_rx_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>29</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_ccid_result,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_target_rps,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>30</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_cimi_result,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_last_velocity_command,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>31</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_qinistat_result,0x0A</ItemText>
+          <ItemText>ec25_mqtt_motor_setpoint_repeat_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>32</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_qsimstat_result,0x0A</ItemText>
+          <ItemText>odrive_can2_tx_ok_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>33</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_qinistat_value,0x0A</ItemText>
+          <ItemText>odrive_can2_tx_error_count,0x0A</ItemText>
         </Ww>
         <Ww>
           <count>34</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_qinistat_cpin_ready,0x0A</ItemText>
+          <ItemText>Axis_State[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>35</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_insert_status,0x0A</ItemText>
+          <ItemText>Encoder_Position_Estimate[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>36</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_inserted,0x0A</ItemText>
+          <ItemText>Encoder_Estimate_Valid[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>37</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_ready,0x0A</ItemText>
+          <ItemText>Velocity_Estimate[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>38</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_all_sim_tests_passed,0x0A</ItemText>
+          <ItemText>Velocity_Estimate_Valid[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>39</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_all_tests_passed,0x0A</ItemText>
+          <ItemText>ODrive_HeartbeatCount[1],0x0A</ItemText>
         </Ww>
         <Ww>
           <count>40</count>
           <WinNumber>2</WinNumber>
-          <ItemText>ec25_cpin_response,0x0A</ItemText>
-        </Ww>
-        <Ww>
-          <count>41</count>
-          <WinNumber>2</WinNumber>
-          <ItemText>ec25_qccid_response,0x0A</ItemText>
-        </Ww>
-        <Ww>
-          <count>42</count>
-          <WinNumber>2</WinNumber>
-          <ItemText>ec25_cimi_response,0x0A</ItemText>
-        </Ww>
-        <Ww>
-          <count>43</count>
-          <WinNumber>2</WinNumber>
-          <ItemText>ec25_qinistat_response,0x0A</ItemText>
-        </Ww>
-        <Ww>
-          <count>44</count>
-          <WinNumber>2</WinNumber>
-          <ItemText>ec25_qsimstat_response,0x0A</ItemText>
-        </Ww>
-        <Ww>
-          <count>45</count>
-          <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_iccid,0x0A</ItemText>
-        </Ww>
-        <Ww>
-          <count>46</count>
-          <WinNumber>2</WinNumber>
-          <ItemText>ec25_sim_imsi,0x0A</ItemText>
+          <ItemText>ODrive_Error_ID[1],0x0A</ItemText>
         </Ww>
       </WatchWindow2>
       <MemoryWindow1>
